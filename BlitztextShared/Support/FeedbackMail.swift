@@ -24,7 +24,7 @@ enum FeedbackMail {
         var components = URLComponents(string: "https://github.com/\(repository)/issues/new")
         components?.queryItems = [
             URLQueryItem(name: "title", value: "Feedback: DoMa Talk \(version) (Build \(build))"),
-            URLQueryItem(name: "body", value: "\n\n\n---\nBitte oberhalb der Linie schreiben. Diese Angaben helfen beim Nachvollziehen, du kannst sie auch löschen:\n" + facts.joined(separator: "\n")),
+            URLQueryItem(name: "body", value: "\n\n\n---\n" + L("Bitte oberhalb der Linie schreiben. Diese Angaben helfen beim Nachvollziehen, du kannst sie auch löschen:") + "\n" + facts.joined(separator: "\n")),
         ]
         return components?.url
     }

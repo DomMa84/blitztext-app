@@ -28,6 +28,8 @@ struct SetupAssistantView: View {
     @State private var resetFailed = false
     /// Why moving the models folder did not work, from "Ändern …" in step 3.
     @State private var storageError: String?
+    /// From 27.3 on "Klappt nicht?" shows the steps by hand instead of resetting.
+    @State private var showsRepairSteps = false
 
     #if DEBUG
     /// Snapshots draw the assistant before anything is set up.
@@ -43,7 +45,7 @@ struct SetupAssistantView: View {
     }
 
     private var microphoneReady: Bool { !showsFreshMac && microphone == .authorized }
-    private var accessibilityReady: Bool { !showsFreshMac && appState.accessibilityPermissionGranted }
+    private var accessibilityReady: Bool { !showsFreshMac && appState.accessibilityReady }
     private var modelReady: Bool { !showsFreshMac && appState.selectedLocalModelIsInstalled }
     private var openSteps: Int { [microphoneReady, accessibilityReady, modelReady].filter { !$0 }.count }
 
@@ -66,6 +68,8 @@ struct SetupAssistantView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+                UILanguageMenu { old, new in appState.relocalizeSeededModes(from: old, to: new) }
+                    .padding(.trailing, 6)
                 Button("Sp\u{00E4}ter") { appState.finishSetupAssistant() }
                     .font(.ui(12))
                     .foregroundStyle(.secondary)
@@ -85,18 +89,18 @@ struct SetupAssistantView: View {
                 if BlitztextInstallLocationService.shouldOfferMoveToApplications {
                     NoticeRow(
                         icon: "arrow.down.app",
-                        title: "Lege DoMa Talk zuerst in den Ordner Programme",
-                        detail: "So startet DoMa Talk zuverl\u{00E4}ssig mit dem Mac, und die Freigaben bleiben erhalten."
+                        title: L("Lege DoMa Talk zuerst in den Ordner Programme"),
+                        detail: L("So startet DoMa Talk zuverl\u{00E4}ssig mit dem Mac, und die Freigaben bleiben erhalten.")
                     )
                 }
 
-                step(1, title: "Mikrofon erlauben", done: microphoneReady, detail: microphoneDetail) {
+                step(1, title: L("Mikrofon erlauben"), done: microphoneReady, detail: microphoneDetail) {
                     microphoneAction
                 }
-                step(2, title: "Einf\u{00FC}gen erlauben", done: accessibilityReady, detail: accessibilityDetail) {
+                step(2, title: L("Einf\u{00FC}gen erlauben"), done: accessibilityReady, detail: accessibilityDetail) {
                     accessibilityAction
                 }
-                step(3, title: "Spracherkennung laden", done: modelReady, detail: modelDetail) {
+                step(3, title: L("Spracherkennung laden"), done: modelReady, detail: modelDetail) {
                     modelAction
                 }
 
@@ -169,18 +173,18 @@ struct SetupAssistantView: View {
         if microphoneReady {
             switch microphoneIssue {
             case .noInput:
-                return "Erlaubt. Gerade ist aber kein Mikrofon da, bei zugeklapptem MacBook ein Headset anschlie\u{00DF}en."
+                return L("Erlaubt. Gerade ist aber kein Mikrofon da, bei zugeklapptem MacBook ein Headset anschlie\u{00DF}en.")
             case .quiet(let percent):
-                return "Erlaubt. Das Mikrofon ist aber sehr leise eingestellt (\(percent) %), in den Systemeinstellungen unter Ton, Eingang lauter stellen."
+                return L("Erlaubt. Das Mikrofon ist aber sehr leise eingestellt (\(percent) %), in den Systemeinstellungen unter Ton, Eingang lauter stellen.")
             case nil:
-                return "DoMa Talk darf das Mikrofon nutzen."
+                return L("DoMa Talk darf das Mikrofon nutzen.")
             }
         }
         switch microphone {
         case .denied, .restricted:
-            return "In den Systemeinstellungen ist das Mikrofon f\u{00FC}r DoMa Talk aus. Dort unter Datenschutz & Sicherheit > Mikrofon einschalten."
+            return L("In den Systemeinstellungen ist das Mikrofon f\u{00FC}r DoMa Talk aus. Dort unter Datenschutz & Sicherheit > Mikrofon einschalten.")
         default:
-            return "Damit DoMa Talk h\u{00F6}rt, was du sagst. Die Aufnahme bleibt auf diesem Mac."
+            return L("Damit DoMa Talk h\u{00F6}rt, was du sagst. Die Aufnahme bleibt auf diesem Mac.")
         }
     }
 
@@ -201,21 +205,32 @@ struct SetupAssistantView: View {
     }
 
     private var accessibilityDetail: String {
-        if accessibilityReady { return "DoMa Talk darf den Text dort einf\u{00FC}gen, wo dein Cursor steht." }
-        return appState.hasRequestedAccessibility
-            ? "In den Systemeinstellungen bei Bedienungshilfen DoMa Talk einschalten. Danach geht es hier von selbst weiter."
-            : "Damit der Text dort landet, wo dein Cursor steht. macOS fragt dazu nach den Bedienungshilfen."
+        if showsFreshMac {
+            return AccessibilityGrantTexts.assistantDetail(
+                AccessibilityGrantStatus(hasProtectionOverride: appState.hasProtectionOverride, grant: .missing, partialDismissed: false),
+                hasRequested: false
+            )
+        }
+        return AccessibilityGrantTexts.assistantDetail(appState.accessibilityStatus, hasRequested: appState.hasRequestedAccessibility)
     }
 
     private var accessibilityAction: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
-                Button("Bedienungshilfen \u{00F6}ffnen") {
+                Button(AccessibilityGrantTexts.openButton(hasProtectionOverride: appState.hasProtectionOverride)) {
                     appState.requestAccessibilityPermission()
                 }
                 .buttonStyle(actionStyle(for: 2))
 
-                if appState.hasRequestedAccessibility {
+                if appState.hasProtectionOverride {
+                    // Resetting would remove a grant that still works; the steps by hand instead.
+                    if appState.hasRequestedAccessibility || appState.accessibilityStatus.showsPartial {
+                        Button(AccessibilityGrantTexts.repairButton(hasProtectionOverride: true)) {
+                            showsRepairSteps.toggle()
+                        }
+                        .buttonStyle(.subtle)
+                    }
+                } else if appState.hasRequestedAccessibility {
                     // macOS sometimes shows Blitztext as on although the grant no longer counts.
                     Button("Steht schon auf an?") {
                         isResettingAccessibility = true
@@ -230,6 +245,18 @@ struct SetupAssistantView: View {
                     .help("Setzt die Freigabe zur\u{00FC}ck, danach in den Systemeinstellungen neu einschalten.")
                 }
             }
+            if appState.accessibilityStatus.showsPartial, !showsFreshMac {
+                // A wrong reading must not keep a working Mac from finishing the setup.
+                Button(AccessibilityGrantTexts.dismissPartialButton) { appState.dismissPartialGrant() }
+                    .buttonStyle(.subtle)
+                    .help(AccessibilityGrantTexts.dismissPartialHelp)
+            }
+            if showsRepairSteps, appState.hasProtectionOverride {
+                Text(AccessibilityGrantTexts.repairSteps)
+                    .font(.ui(11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if resetFailed {
                 Text("Zur\u{00FC}cksetzen hat nicht geklappt. In den Bedienungshilfen DoMa Talk mit \u{201E}\u{2212}\u{201C} entfernen und neu hinzuf\u{00FC}gen.")
                     .font(.ui(11))
@@ -242,11 +269,12 @@ struct SetupAssistantView: View {
     private var modelName: String { LocalTranscriptionModel.displayName(for: appState.selectedLocalModelName) }
 
     private var modelDetail: String {
-        if modelReady { return "\(modelName) ist installiert." }
+        let recommendation = SpeechModelRecommendation.line(selected: appState.selectedLocalModelName)
+        if modelReady { return L("\(modelName) ist installiert. \(recommendation)") }
         if let message = ModelStorageLocation.unavailableMessage { return message }
         let size = LocalModelRating.rating(for: appState.selectedLocalModelName)?.sizeLabel
         let sizeText = size.map { ", \($0)" } ?? ""
-        return "\(modelName)\(sizeText), einmalig. Danach erkennt DoMa Talk Sprache ohne Internet."
+        return L("\(modelName)\(sizeText), einmalig. Danach erkennt DoMa Talk Sprache ohne Internet. \(recommendation)")
     }
 
     @ViewBuilder
@@ -255,7 +283,7 @@ struct SetupAssistantView: View {
             VStack(alignment: .leading, spacing: 4) {
                 ProgressView(value: progress)
                     .frame(maxWidth: 220)
-                Text(appState.localModelDownloadStatusText ?? "L\u{00E4}dt ...")
+                Text(appState.localModelDownloadStatusText ?? L("L\u{00E4}dt ..."))
                     .font(.ui(11))
                     .foregroundStyle(.secondary)
                 storageRow(canChange: false)
@@ -315,7 +343,7 @@ struct SetupAssistantView: View {
     /// "dieser Mac", or the drive (e.g. "SSD"), or the folder's name on this Mac.
     private var storageLabel: String {
         _ = appState.modelStorageRevision
-        guard let custom = ModelStorageLocation.customDirectoryURL else { return "dieser Mac" }
+        guard let custom = ModelStorageLocation.customDirectoryURL else { return L("dieser Mac") }
         return ModelStorageLocation.driveName(of: custom) ?? custom.deletingLastPathComponent().lastPathComponent
     }
 
@@ -352,8 +380,8 @@ struct SetupAssistantView: View {
     private var shortcutHint: String {
         let hotkey = appState.hotkeyLabel(for: .tapTalk)
         return appState.appSettings.hotkeyMode == .hold
-            ? "\(hotkey) halten und sprechen"
-            : "\(hotkey) dr\u{00FC}cken, sprechen, nochmal dr\u{00FC}cken"
+            ? L("\(hotkey) halten und sprechen")
+            : L("\(hotkey) dr\u{00FC}cken, sprechen, nochmal dr\u{00FC}cken")
     }
 
     /// The current step's button is the filled one.

@@ -4,7 +4,7 @@ import SwiftUI
 /// or right after the first dictation for people who only use the shortcuts.
 enum WhatsNew {
     /// Bump together with the items when a release deserves a note.
-    static let version = "1.18.1"
+    static let version = "1.21"
 
     struct Item: Identifiable {
         let icon: String
@@ -13,23 +13,58 @@ enum WhatsNew {
         var id: String { title }
     }
 
-    static let items: [Item] = [
+    static var items: [Item] { [
         Item(
             icon: "globe",
-            title: "Englisch",
-            detail: "Diktierst du auf Englisch, bleibt der Text in DoMa Talk+ und DoMa Talk :) englisch. Bisher kam er auf Deutsch heraus."
+            title: L("Englisch"),
+            detail: L("DoMa Talk gibt es jetzt auch auf Englisch. Die Sprache stellst du unter Einstellungen, Allgemein, Sprache um.")
+        ),
+        Item(
+            icon: "person.wave.2",
+            title: L("Wer gerade spricht"),
+            detail: L("W\u{00E4}hrend ein Meeting l\u{00E4}uft, markierst du, wer spricht: auf der Meeting-Seite oder mit einem Rechtsklick auf die Aufnahmeanzeige. Die Namen stehen danach im Transkript und in der Zusammenfassung.")
+        ),
+        Item(
+            icon: "character.book.closed",
+            title: L("Ersetzungen"),
+            detail: L("Eine Ersetzung darf jetzt mehrere Zeilen haben, etwa ein Gru\u{00DF} mit Namen. Ein Klick auf eine Ersetzung \u{00F6}ffnet sie zum Bearbeiten. Hast du fr\u{00FC}her \u{201E}\\n\u{201C} hineingeschrieben, \u{00F6}ffne die Ersetzung einmal und setz dort einen echten Zeilenumbruch.")
+        ),
+        Item(
+            icon: "externaldrive",
+            title: L("Modelle entfernen"),
+            detail: L("Unter Einstellungen, Modelle siehst du jedes geladene Modell f\u{00FC}r die Spracherkennung mit seiner Gr\u{00F6}\u{00DF}e. Whisper und Cohere Nano kannst du dort entfernen, Parakeet bleibt.")
         ),
         Item(
             icon: "waveform",
             title: "Whisper",
-            detail: "Mit Whisper Large v3 Turbo gehen kurze Diktate und Schweizerdeutsch nicht mehr verloren."
+            detail: L("Ein \u{201E}Thank you\u{201C}, das niemand gesagt hat, schreibt Whisper jetzt viel seltener, auch mitten im Text.")
         ),
         Item(
-            icon: "menubar.rectangle",
-            title: "Men\u{00FC}",
-            detail: "Mit vielen Aufnahmen ohne Text passt das Men\u{00FC} wieder auf den Bildschirm, die Mitte scrollt."
+            icon: "lock.shield",
+            title: "macOS 27.3",
+            detail: L("Ab macOS 27.3 hei\u{00DF}t die Freigabe zum Einf\u{00FC}gen anders. DoMa Talk zeigt dir die neuen Schritte. Reicht die Freigabe nicht, bleibt das Diktat in der Zwischenablage.")
         ),
-    ]
+        Item(
+            icon: "square.grid.2x2",
+            title: L("Modi"),
+            detail: L("Hast du sechs oder mehr Modi, zeigt die Hauptseite die vier, die du am meisten nutzt. Die anderen findest du unter \u{201E}Weitere Modi\u{201C}.")
+        ),
+        Item(
+            icon: "mic",
+            title: L("Mikrofon"),
+            detail: L("Steckst du ein Mikrofon ein und macOS nimmt es als Standard, diktiert DoMa Talk damit, bis du es wieder trennst. Ein USB-Mikrofon an einem anderen Anschluss erkennt DoMa Talk wieder.")
+        ),
+        Item(
+            icon: "checkmark.seal",
+            title: "Cohere Nano",
+            detail: L("Nano bekommt neu exportierte Modelldateien. Mit den alten kam auf manchen Macs nur Unsinn heraus. Hast du Nano geladen, tauscht DoMa Talk die Dateien im Hintergrund aus, ohne Datenlimit und mit nur etwa 1,5 MB Download.")
+        ),
+        Item(
+            icon: "text.cursor",
+            title: L("Kleinigkeiten"),
+            detail: L("Nach einem F\u{00FC}llwort am Satzanfang bleibt der Gro\u{00DF}buchstabe. In manchen Editoren beginnt eine Zeile nicht mehr mit einem Leerzeichen.")
+        ),
+    ]}
 }
 
 struct WhatsNewView: View {
@@ -76,14 +111,14 @@ struct WhatsNewView: View {
                 if !appState.isConfigured {
                     NoticeRow(
                         icon: "arrow.down.circle",
-                        title: "Noch ein Schritt",
-                        detail: "Lade einmal ein Modell f\u{00FC}r die Spracherkennung, sonst kann DoMa Talk nicht transkribieren."
+                        title: L("Noch ein Schritt"),
+                        detail: L("Lade einmal ein Modell f\u{00FC}r die Spracherkennung, sonst kann DoMa Talk nicht transkribieren.")
                     )
                 } else if !appState.canRewrite {
                     NoticeRow(
                         icon: "key",
-                        title: "KI-Modi einrichten",
-                        detail: "Ohne Apple Intelligence brauchen DoMa Talk+, $%&! und :) einen eigenen API-Key."
+                        title: L("KI-Modi einrichten"),
+                        detail: L("Ohne Apple Intelligence brauchen DoMa Talk+, $%&! und :) einen eigenen API-Key.")
                     )
                 }
             }

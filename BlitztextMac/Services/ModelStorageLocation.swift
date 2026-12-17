@@ -56,7 +56,7 @@ enum ModelStorageLocation {
     static var unavailableMessage: String? {
         guard isUnavailable, let url = customDirectoryURL else { return nil }
         let drive = driveName(of: url) ?? url.path
-        return "Die Modelle liegen auf \u{201E}\(drive)\u{201C}, das gerade nicht verbunden ist. Schlie\u{00DF}e das Laufwerk an oder w\u{00E4}hle unter Einstellungen > Modelle einen anderen Speicherort."
+        return L("Die Modelle liegen auf \u{201E}\(drive)\u{201C}, das gerade nicht verbunden ist. Schlie\u{00DF}e das Laufwerk an oder w\u{00E4}hle unter Einstellungen > Modelle einen anderen Speicherort.")
     }
 
     /// `path` is the top of a mounted volume, not just a folder of that name.
@@ -78,10 +78,10 @@ enum ModelStorageMove {
         var errorDescription: String? {
             switch self {
             case .insideSource:
-                return "Dieser Ordner liegt im bisherigen Modellordner. Bitte einen Ordner au\u{00DF}erhalb w\u{00E4}hlen."
+                return L("Dieser Ordner liegt im bisherigen Modellordner. Bitte einen Ordner au\u{00DF}erhalb w\u{00E4}hlen.")
             case .notEnoughSpace(let needed, let available):
                 let format = ByteCountFormatter()
-                return "Am neuen Ort ist nicht genug Platz: n\u{00F6}tig \(format.string(fromByteCount: needed)), frei \(format.string(fromByteCount: available))."
+                return L("Am neuen Ort ist nicht genug Platz: n\u{00F6}tig \(format.string(fromByteCount: needed)), frei \(format.string(fromByteCount: available)).")
             }
         }
     }

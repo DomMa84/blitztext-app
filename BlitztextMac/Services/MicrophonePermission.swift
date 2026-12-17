@@ -3,8 +3,7 @@ import AVFoundation
 
 /// Microphone access, checked before recording and shown on the main page when it is off.
 enum MicrophonePermission {
-    static let deniedMessage = "DoMa Talk darf das Mikrofon nicht nutzen. Bitte in den Systemeinstellungen unter Datenschutz & Sicherheit > Mikrofon erlauben."
-
+    static var deniedMessage: String { L("DoMa Talk darf das Mikrofon nicht nutzen. Bitte in den Systemeinstellungen unter Datenschutz & Sicherheit > Mikrofon erlauben.") }
     static var isDenied: Bool {
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .denied, .restricted: return true

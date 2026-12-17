@@ -37,8 +37,8 @@ actor ParakeetTranscriber {
     static var attribution: String {
         let license = "[CC BY 4.0](\(licenseURL.absoluteString))"
         return usesLegacyModel
-            ? "Parakeet TDT 0.6B v3 von NVIDIA, \(license), via FluidAudio."
-            : "Parakeet Ultra von Moondream, nachtrainiert aus NVIDIA Parakeet TDT 0.6B v3, \(license), via FluidAudio."
+            ? L("Parakeet TDT 0.6B v3 von NVIDIA, \(license), via FluidAudio.")
+            : L("Parakeet Ultra von Moondream, nachtrainiert aus NVIDIA Parakeet TDT 0.6B v3, \(license), via FluidAudio.")
     }
 
     /// The folder of the build in use, or of Ultra before anything is downloaded.
@@ -95,8 +95,7 @@ actor ParakeetTranscriber {
 
     func transcribe(audioURL: URL, language: String) async throws -> String {
         let manager = try await loadedManager()
-        var decoderState = TdtDecoderState.make(decoderLayers: await manager.decoderLayerCount)
-        let result = try await manager.transcribe(audioURL, decoderState: &decoderState, language: Self.languageHint(language))
+        let result = try await Self.decode(audioURL, with: manager, language: language)
         return result.text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
@@ -104,9 +103,20 @@ actor ParakeetTranscriber {
     /// assigning a meeting transcript to speakers.
     func transcribeWords(audioURL: URL, language: String) async throws -> [TimedWord] {
         let manager = try await loadedManager()
-        var decoderState = TdtDecoderState.make(decoderLayers: await manager.decoderLayerCount)
-        let result = try await manager.transcribe(audioURL, decoderState: &decoderState, language: Self.languageHint(language))
+        let result = try await Self.decode(audioURL, with: manager, language: language)
         return TimedWord.words(from: (result.tokenTimings ?? []).map { ($0.token, $0.startTime, $0.endTime) })
+    }
+
+    /// The hint limits Parakeet to one script, so the file is decoded without it first and with
+    /// it only when Latin text drifted into Cyrillic or Greek letters (`ParakeetScriptHint`).
+    /// With "de" as the hint, Russian or Ukrainian speech otherwise came out as `<unk>`.
+    private static func decode(_ audioURL: URL, with manager: AsrManager, language: String) async throws -> ASRResult {
+        let hint = languageHint(language)
+        let layers = await manager.decoderLayerCount
+        return try await ParakeetScriptHint.decode(hint: hint, hintIsLatin: hint?.script == .latin, text: \.text) { hint in
+            var decoderState = TdtDecoderState.make(decoderLayers: layers)
+            return try await manager.transcribe(audioURL, decoderState: &decoderState, language: hint)
+        }
     }
 
     /// One download at a time, whether the user started it or the upgrade did.
@@ -122,6 +132,8 @@ actor ParakeetTranscriber {
             guard files.installed != .ultra else { return }
             let staged = files.stagedUltraDirectory
             try FileManager.default.createDirectory(at: staged.deletingLastPathComponent(), withIntermediateDirectories: true)
+            // FluidAudio takes a token only from the environment, which this empties.
+            HuggingFaceAccess.prepare()
             _ = try await AsrModels.download(to: staged, force: files.stagedUltraIsCutShort, version: .ultra) { progress in
                 let fraction = progress.fractionCompleted
                 progressHandler(fraction.isFinite ? min(max(fraction, 0), 1) : 0)

@@ -24,7 +24,7 @@ struct ModelStorageSection: View {
     private var isBusy: Bool { !appState.canMoveModelStorage }
 
     var body: some View {
-        SettingsSection(title: "Speicherort") {
+        SettingsSection(title: L("Speicherort")) {
             Text("Die Modelle brauchen Platz: die Spracherkennung etwa 0,6 GB, das lokale KI-Modell f\u{00FC}r Meetings mehrere GB. Auf einem Mac mit wenig Speicher kannst du sie auf ein externes Laufwerk legen, vorhandene Modelle ziehen mit um. Das Laufwerk muss dann angeschlossen sein, wenn du diktierst.")
                 .font(.ui(12))
                 .foregroundStyle(.secondary)
@@ -111,9 +111,9 @@ struct ModelStorageSection: View {
     /// assistant before the first download. Nil when the user cancels.
     static func pickFolder() -> URL? {
         let panel = NSOpenPanel()
-        panel.title = "Speicherort der Modelle"
-        panel.message = "W\u{00E4}hle einen Ordner, zum Beispiel auf deiner externen SSD. DoMa Talk legt darin den Ordner \u{201E}\(ModelStorageLocation.folderName)\u{201C} an."
-        panel.prompt = "Hier speichern"
+        panel.title = L("Speicherort der Modelle")
+        panel.message = L("W\u{00E4}hle einen Ordner, zum Beispiel auf deiner externen SSD. DoMa Talk legt darin den Ordner \u{201E}\(ModelStorageLocation.folderName)\u{201C} an.")
+        panel.prompt = L("Hier speichern")
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
@@ -132,12 +132,12 @@ struct ModelStorageSection: View {
         Task {
             if let error = await appState.moveModelStorage(to: destination) {
                 failed = true
-                message = "Verschieben hat nicht geklappt: \(error) Die Modelle bleiben, wo sie waren."
+                message = L("Verschieben hat nicht geklappt: \(error) Die Modelle bleiben, wo sie waren.")
                 return
             }
             message = appState.selectedLocalModelIsInstalled
-                ? "Fertig. Die Modelle liegen jetzt hier."
-                : "Fertig. Am neuen Ort fehlt noch die Spracherkennung; lade sie oben unter Spracherkennung."
+                ? L("Fertig. Die Modelle liegen jetzt hier.")
+                : L("Fertig. Am neuen Ort fehlt noch die Spracherkennung; lade sie oben unter Spracherkennung.")
         }
     }
 }

@@ -11,7 +11,7 @@ enum MeetingKind: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .room: return "Im Raum"
+        case .room: return L("Im Raum")
         case .online: return "Online"
         }
     }
@@ -35,7 +35,7 @@ struct MeetingView: View {
     @AppStorage("BlitztextMeetingLiveNotes") private var wantsLiveNotes = true
     @State private var copiedChatNote = false
 
-    private enum CopyTarget { case summary, transcript, everything }
+    private enum CopyTarget { case summary, transcript, everything, markdown }
 
     private var meeting: MeetingController { appState.meeting }
 
@@ -109,7 +109,7 @@ struct MeetingView: View {
 
     private var headerTitle: String {
         if showsArchive { return "Meetings" }
-        return isIdle ? "Neues Meeting" : "Meeting"
+        return isIdle ? L("Neues Meeting") : "Meeting"
     }
 
     /// "Meetings" always shows the earlier meetings, also while one is recorded or evaluated.
@@ -175,21 +175,21 @@ struct MeetingView: View {
 
             VStack(alignment: .leading, spacing: 0) {
                 optionRow(
-                    "Live-Notizen", isBeta: true,
+                    L("Live-Notizen"), isBeta: true,
                     caption: LiveNotesController.isAvailable
-                        ? "Schreibt w\u{00E4}hrend des Meetings mit"
-                        : "Braucht Apple Intelligence, ein lokales KI-Modell oder einen Modell-Server auf diesem Mac",
+                        ? L("Schreibt w\u{00E4}hrend des Meetings mit")
+                        : L("Braucht Apple Intelligence, ein lokales KI-Modell oder einen Modell-Server auf diesem Mac"),
                     help: LiveNotesController.isAvailable
-                        ? "Alle zweieinhalb Minuten schreibt DoMa Talk mit, was besprochen und entschieden wurde. Bleibt auf diesem Mac."
-                        : "Ein lokales KI-Modell l\u{00E4}dst du in den Einstellungen unter Meeting. Ein Modell-Server l\u{00E4}uft \u{00FC}ber Modelle, Eigene Adresse mit localhost.",
+                        ? L("Alle zweieinhalb Minuten schreibt DoMa Talk mit, was besprochen und entschieden wurde. Bleibt auf diesem Mac.")
+                        : L("Ein lokales KI-Modell l\u{00E4}dst du in den Einstellungen unter Meeting. Ein Modell-Server l\u{00E4}uft \u{00FC}ber Modelle, Eigene Adresse mit localhost."),
                     isOn: $wantsLiveNotes
                 )
                 .disabled(!LiveNotesController.isAvailable)
                 Divider().opacity(0.5).padding(.horizontal, 14)
                 optionRow(
-                    "Danach zusammenfassen",
-                    caption: "Mit Entscheidungen und To-dos",
-                    help: "Aus: nur das Transkript mit Personen, schneller. Die Zusammenfassung geht auch sp\u{00E4}ter.",
+                    L("Danach zusammenfassen"),
+                    caption: L("Mit Entscheidungen und To-dos"),
+                    help: L("Aus: nur das Transkript mit Personen, schneller. Die Zusammenfassung geht auch sp\u{00E4}ter."),
                     isOn: $appState.appSettings.summarizesMeetings
                 )
             }
@@ -200,14 +200,14 @@ struct MeetingView: View {
                     icon: "exclamationmark.triangle.fill",
                     title: blocker,
                     tint: BlitztextTheme.danger,
-                    actionTitle: "Einstellungen",
+                    actionTitle: L("Einstellungen"),
                     action: { appState.openSettings(.models) }
                 )
             }
 
             NoticeRow(
                 icon: "hand.raised.fill",
-                title: "Bitte vorher alle Anwesenden informieren und um ihr Einverst\u{00E4}ndnis bitten.",
+                title: L("Bitte vorher alle Anwesenden informieren und um ihr Einverst\u{00E4}ndnis bitten."),
                 tint: BlitztextTheme.danger
             )
 
@@ -228,26 +228,38 @@ struct MeetingView: View {
             if meeting.isRecording || meeting.isProcessing {
                 NoticeRow(
                     icon: "person.2.wave.2.fill",
-                    title: meeting.isRecording ? "Meeting wird aufgenommen" : "Meeting wird ausgewertet",
-                    actionTitle: "\u{00D6}ffnen",
+                    title: meeting.isRecording ? L("Meeting wird aufgenommen") : L("Meeting wird ausgewertet"),
+                    actionTitle: L("\u{00D6}ffnen"),
                     action: { appState.meetingEntry = .start }
                 )
             }
-            HStack(spacing: 8) {
-                Button {
-                    appState.meetingEntry = .start
-                } label: {
-                    Label("Neues Meeting", systemImage: "plus")
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Button {
+                        appState.meetingEntry = .start
+                    } label: {
+                        Label("Neues Meeting", systemImage: "plus")
+                    }
+                    .buttonStyle(.filledAction)
+                    .disabled(meeting.isRecording || meeting.isProcessing)
+                    Button {
+                        appState.openSettings(.meeting)
+                    } label: {
+                        Label("Einstellungen", systemImage: "gearshape")
+                    }
+                    .buttonStyle(.glassAction)
+                    Spacer(minLength: 0)
                 }
-                .buttonStyle(.filledAction)
-                .disabled(meeting.isRecording || meeting.isProcessing)
+                // An existing recording, e.g. an interview, evaluated like a meeting in the room.
+                // A row of its own: as a third capsule the labels above wrap in the popover.
                 Button {
-                    appState.openSettings(.meeting)
+                    NotificationCenter.default.post(name: .chooseMeetingAudioFile, object: nil)
                 } label: {
-                    Label("Einstellungen", systemImage: "gearshape")
+                    Label("Audiodatei auswerten ...", systemImage: "waveform.badge.plus")
                 }
-                .buttonStyle(.glassAction)
-                Spacer(minLength: 0)
+                .buttonStyle(.subtle)
+                .disabled(!meeting.canEvaluateFile)
+                .help(meeting.evaluateFileHelp)
             }
 
             if storedMeetings.isEmpty {
@@ -285,8 +297,8 @@ struct MeetingView: View {
     }
 
     private var recordingTitle: String {
-        if meeting.pausedAt != nil { return "Pausiert, nichts wird aufgenommen" }
-        return meeting.isRecordingSystemAudio ? "Aufnahme l\u{00E4}uft, mit Ton des Macs" : "Aufnahme l\u{00E4}uft"
+        if meeting.pausedAt != nil { return L("Pausiert, nichts wird aufgenommen") }
+        return meeting.isRecordingSystemAudio ? L("Aufnahme l\u{00E4}uft, mit Ton des Macs") : L("Aufnahme l\u{00E4}uft")
     }
 
     private var recordsSystemAudio: Bool {
@@ -294,15 +306,14 @@ struct MeetingView: View {
     }
 
     /// Asked in the call's chat before starting, so everyone can agree in writing.
-    static let chatNote = "Ich w\u{00FC}rde dieses Meeting gern mit DoMa Talk aufnehmen und auf meinem Mac transkribieren und zusammenfassen lassen. Ton und Text bleiben auf meinem Mac, die Aufnahme wird nach der Auswertung gel\u{00F6}scht. Ist das f\u{00FC}r alle in Ordnung?"
-
+    static var chatNote: String { L("Ich w\u{00FC}rde dieses Meeting gern mit DoMa Talk aufnehmen und auf meinem Mac transkribieren und zusammenfassen lassen. Ton und Text bleiben auf meinem Mac, die Aufnahme wird nach der Auswertung gel\u{00F6}scht. Ist das f\u{00FC}r alle in Ordnung?") }
     private var storedMeetings: [MeetingRecord] {
         meeting.store.meetings.filter { $0.id != meeting.recordingID }
     }
 
     private var earlierMeetings: some View {
         VStack(alignment: .leading, spacing: 8) {
-            SectionHeader(title: "Fr\u{00FC}here Meetings")
+            SectionHeader(title: L("Fr\u{00FC}here Meetings"))
             VStack(spacing: 0) {
                 ForEach(Array(storedMeetings.enumerated()), id: \.element.id) { index, record in
                     if index > 0 {
@@ -321,7 +332,7 @@ struct MeetingView: View {
                                     .font(.ui(12.5, .medium))
                                     .foregroundStyle(.primary)
                                     .lineLimit(1)
-                                Text(record.status == .done ? summaryLine(record) : "Noch nicht ausgewertet, klicken zum Auswerten")
+                                Text(record.status == .done ? record.overview : L("Noch nicht ausgewertet, klicken zum Auswerten"))
                                     .font(.ui(11))
                                     .foregroundStyle(.secondary)
                             }
@@ -377,6 +388,8 @@ struct MeetingView: View {
             }
             .padding(14)
             .glassPanel()
+
+            SpeakerMarksCard(meeting: meeting)
 
             if let live = meeting.liveNotes {
                 LiveNotesCard(live: live)
@@ -488,7 +501,7 @@ struct MeetingView: View {
                 } message: {
                     Text("Leer lassen, um wieder Datum und Uhrzeit zu zeigen.")
                 }
-                Text(summaryLine(record))
+                Text(record.overview)
                     .font(.ui(11.5))
                     .foregroundStyle(.secondary)
             }
@@ -496,17 +509,47 @@ struct MeetingView: View {
             // At the top: a long meeting would put them far below the transcript.
             HStack(spacing: 8) {
                 // The bare transcript by person, e.g. to continue in another AI app.
-                copyButton("Transkript kopieren", target: .transcript, text: record.transcriptShareText)
+                copyButton(
+                    L("Transkript kopieren"), target: .transcript, text: record.transcriptShareText,
+                    html: { MeetingSummaryClipboard.transcriptHTML(title: record.title, parts: transcriptParts(record)) }
+                )
                 if record.summary != nil {
-                    copyButton("Alles kopieren", target: .everything, text: record.shareText)
+                    copyButton(
+                        L("Alles kopieren"), target: .everything, text: record.shareText,
+                        html: { MeetingSummaryClipboard.everythingHTML(title: record.title, summary: record.summary, parts: transcriptParts(record)) }
+                    )
                 }
+                // A symbol only: a third labelled button does not fit the popover's width.
+                Button {
+                    NotificationCenter.default.post(name: .saveMeetingMarkdown, object: nil, userInfo: [
+                        "markdown": record.markdown,
+                        "notice": record.markdownDocument.unencryptedNotice,
+                        "fileName": MeetingMarkdown.fileName(for: record.title),
+                        "meetingID": record.id,
+                    ])
+                } label: {
+                    // The copy buttons take their height from the "doc.on.doc" symbol; holding
+                    // its space keeps all three capsules equally tall.
+                    ZStack {
+                        Image(systemName: "doc.on.doc").hidden()
+                        Image(systemName: copied == .markdown ? "checkmark" : "square.and.arrow.down")
+                    }
+                }
+                .buttonStyle(.glassAction)
+                .help("Als Markdown-Datei sichern")
+                .accessibilityLabel("Als Markdown-Datei sichern")
+                .accessibilityValue(copied == .markdown ? "Gesichert" : "")
                 Spacer()
             }
+            .onAppear { takeSavedMarkdown(record) }
+            .onChange(of: meeting.savedMarkdownID) { takeSavedMarkdown(record) }
+            // The checkmarks belong to this meeting; "Gesichert" must not show on the next one.
+            .onChange(of: record.id) { copied = nil }
 
             summaryCard(record)
 
             VStack(alignment: .leading, spacing: 8) {
-                SectionHeader(title: "Personen: Klicken zum Umbenennen")
+                SectionHeader(title: L("Personen: Klicken zum Umbenennen"))
                 FlowLayout(spacing: 6) {
                     ForEach(record.speakers, id: \.self) { speaker in
                         Button {
@@ -533,7 +576,7 @@ struct MeetingView: View {
             }
 
             VStack(alignment: .leading, spacing: 8) {
-                SectionHeader(title: "Transkript: Name anklicken zum Zuordnen")
+                SectionHeader(title: L("Transkript: Name anklicken zum Zuordnen"))
                 ForEach(record.turns) { turn in
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
@@ -620,7 +663,7 @@ struct MeetingView: View {
                     .foregroundStyle(.secondary)
 
                 HStack(spacing: 8) {
-                    copyButton("Kopieren", target: .summary, text: summary)
+                    copyButton(L("Kopieren"), target: .summary, text: summary)
                     Button {
                         resummarize(record.id)
                     } label: {
@@ -630,7 +673,7 @@ struct MeetingView: View {
                     .disabled(isResummarizing)
                 }
             } else {
-                Text(record.summaryNote ?? "Noch keine Zusammenfassung.")
+                Text(record.summaryNote ?? L("Noch keine Zusammenfassung."))
                     .font(.ui(12))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -654,16 +697,20 @@ struct MeetingView: View {
         return text
     }
 
-    private func copyButton(_ title: String, target: CopyTarget, text: String) -> some View {
+    /// - Parameter html: Built on click only; a long transcript is not worth rebuilding on
+    ///   every redraw.
+    private func copyButton(_ title: String, target: CopyTarget, text: String, html: (() -> String)? = nil) -> some View {
         Button {
             if target == .summary {
                 MeetingSummaryClipboard.copy(text)
+            } else if let html {
+                MeetingSummaryClipboard.copy(text, html: html())
             } else {
                 appState.copyToClipboard(text)
             }
             copied = target
         } label: {
-            Label(copied == target ? "Kopiert" : title, systemImage: copied == target ? "checkmark" : "doc.on.doc")
+            Label(copied == target ? L("Kopiert") : title, systemImage: copied == target ? "checkmark" : "doc.on.doc")
                 .lineLimit(1)
                 .fixedSize()
         }
@@ -671,6 +718,13 @@ struct MeetingView: View {
     }
 
     // MARK: - Helpers
+
+    /// The save panel ran with the popover closed; its checkmark becomes this page's.
+    private func takeSavedMarkdown(_ record: MeetingRecord) {
+        guard meeting.savedMarkdownID == record.id else { return }
+        meeting.savedMarkdownID = nil
+        copied = .markdown
+    }
 
     private func saveName() {
         guard let speaker = renaming, case .showing(let id) = meeting.phase else { return }
@@ -687,25 +741,17 @@ struct MeetingView: View {
         }
     }
 
-    private func summaryLine(_ record: MeetingRecord) -> String {
-        let minutes = Int((record.duration / 60).rounded())
-        let duration = minutes < 1 ? "unter 1 Min." : "\(minutes) Min."
-        let people = record.speakers.count == 1 ? "1 Person" : "\(record.speakers.count) Personen"
-        return "\(duration), \(people)"
+    /// The transcript for rich text copying: names and times as the page shows them.
+    private func transcriptParts(_ record: MeetingRecord) -> [MeetingSummaryClipboard.Part] {
+        record.turns.map { .init(name: record.name(for: $0.speaker), time: Self.clock($0.start), text: $0.text) }
     }
 
     private func color(for speaker: Int) -> Color {
         Self.personColors[(max(speaker, 1) - 1) % Self.personColors.count]
     }
 
-    /// "4:05" or "1:02:05".
+    /// "4:05" or "1:02:05", the same as in the Markdown file.
     static func clock(_ seconds: TimeInterval) -> String {
-        let total = max(0, Int(seconds))
-        let hours = total / 3600
-        let minutes = (total % 3600) / 60
-        let rest = total % 60
-        return hours > 0
-            ? String(format: "%d:%02d:%02d", hours, minutes, rest)
-            : String(format: "%d:%02d", minutes, rest)
+        MeetingMarkdown.clock(seconds)
     }
 }

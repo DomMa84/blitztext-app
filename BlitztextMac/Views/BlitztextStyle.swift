@@ -574,19 +574,25 @@ struct ModelRatingPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            ModelRatingView(label: "Tempo", value: rating.speed)
-            ModelRatingView(label: "Genauigkeit", value: rating.accuracy)
+            ModelRatingView(label: L("Genauigkeit"), value: rating.accuracy)
+            ModelRatingView(label: L("Tempo"), value: rating.speed)
             Text(rating.languages)
                 .font(.ui(10.5))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Text("\(rating.sizeLabel). Richtwerte aus veröffentlichten Benchmarks, nicht auf diesem Mac gemessen.")
+            Text("\(rating.sizeLabel). \(rating.source)")
                 .font(.ui(10.5))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if modelName == ParakeetTranscriber.modelName {
                 // CC BY 4.0 requires attribution.
                 Text((try? AttributedString(markdown: ParakeetTranscriber.attribution)) ?? AttributedString(ParakeetTranscriber.attribution))
+                    .font(.ui(10.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let cohere = CohereTranscriber.model(named: modelName) {
+                Text((try? AttributedString(markdown: cohere.attribution)) ?? AttributedString(cohere.attribution))
                     .font(.ui(10.5))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

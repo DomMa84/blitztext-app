@@ -22,6 +22,8 @@ struct MenuBarView: View {
                 MeetingView(appState: appState)
             case .whatsNew:
                 WhatsNewView(appState: appState)
+            case .moreModes:
+                moreModesPage
             }
         }
         .frame(width: Self.width)
@@ -42,12 +44,9 @@ struct MenuBarView: View {
     /// Room for the middle of the main page. The popover never grows past the screen:
     /// taller, macOS cut off its top with the header and the settings, and nothing could
     /// scroll there (several "Aufnahme ohne Text" plus many modes on a laptop screen).
+    /// The limit is the room below the menu bar icon on the screen the popover opens on.
     private var mainContentMaxHeight: CGFloat {
-        let screen = NSApp.keyWindow?.screen ?? NSScreen.main
-        let visible = screen?.visibleFrame.height ?? 800
-        // The popover's arrow and its distance to the menu bar and to the bottom edge.
-        let popoverMargin: CGFloat = 40
-        return max(240, visible - headerHeight - footerHeight - popoverMargin)
+        max(160, appState.popoverHeightLimit - headerHeight - footerHeight)
     }
 
     private var mainPage: some View {
@@ -76,9 +75,9 @@ struct MenuBarView: View {
                 if BlitztextInstallLocationService.shouldOfferMoveToApplications {
                     NoticeRow(
                         icon: "externaldrive.badge.plus",
-                        title: "Nach /Applications verschieben",
-                        detail: "So startet DoMa Talk zuverl\u{00E4}ssig mit dem Mac und bekommt Updates.",
-                        actionTitle: "Pr\u{00FC}fen",
+                        title: L("Nach /Applications verschieben"),
+                        detail: L("So startet DoMa Talk zuverl\u{00E4}ssig mit dem Mac und bekommt Updates."),
+                        actionTitle: L("Pr\u{00FC}fen"),
                         action: { appState.openSettings(.general) }
                     )
                 }
@@ -86,20 +85,32 @@ struct MenuBarView: View {
                 if !appState.accessibilityPermissionGranted {
                     NoticeRow(
                         icon: "hand.raised.fill",
-                        title: "Einf\u{00FC}gen braucht Bedienungshilfen",
-                        detail: "Nach Updates kann macOS die Freigabe neu verlangen.",
-                        actionTitle: "\u{00D6}ffnen",
+                        title: AccessibilityGrantTexts.menuTitle(appState.accessibilityStatus),
+                        detail: AccessibilityGrantTexts.menuDetail(appState.accessibilityStatus),
+                        actionTitle: L("\u{00D6}ffnen"),
                         action: { appState.requestAccessibilityPermission() }
+                    )
+                } else if appState.accessibilityStatus.showsPartial {
+                    // 27.3 or later, granted for chosen apps only. One click hides it if
+                    // pasting works after all.
+                    NoticeRow(
+                        icon: "hand.raised.fill",
+                        title: AccessibilityGrantTexts.menuTitle(appState.accessibilityStatus),
+                        detail: AccessibilityGrantTexts.menuDetail(appState.accessibilityStatus),
+                        actionTitle: L("\u{00D6}ffnen"),
+                        action: { appState.requestAccessibilityPermission() },
+                        secondaryTitle: AccessibilityGrantTexts.dismissPartialShort,
+                        secondaryAction: { appState.dismissPartialGrant() }
                     )
                 }
 
                 if appState.microphoneDenied {
                     NoticeRow(
                         icon: "mic.slash.fill",
-                        title: "Aufnehmen braucht das Mikrofon",
-                        detail: "DoMa Talk ist in den Systemeinstellungen f\u{00FC}r das Mikrofon nicht erlaubt.",
+                        title: L("Aufnehmen braucht das Mikrofon"),
+                        detail: L("DoMa Talk ist in den Systemeinstellungen f\u{00FC}r das Mikrofon nicht erlaubt."),
                         tint: BlitztextTheme.danger,
-                        actionTitle: "\u{00D6}ffnen",
+                        actionTitle: L("\u{00D6}ffnen"),
                         action: {
                             MicrophonePermission.openSystemSettings()
                             // Back from System Settings, the notice follows the new state.
@@ -112,21 +123,25 @@ struct MenuBarView: View {
                 if appState.appUpdateService.showsUpstreamNotice, let release = appState.appUpdateService.upstreamRelease {
                     NoticeRow(
                         icon: "sparkles",
-                        title: "Neue Version im Original: \(release.version)",
-                        detail: "Wird nicht installiert. Schau, was du davon \u{00FC}bernehmen willst.",
-                        actionTitle: "Ansehen",
+                        title: L("Neue Version im Original: \(release.version)"),
+                        detail: L("Wird nicht installiert. Schau, was du davon \u{00FC}bernehmen willst."),
+                        actionTitle: L("Ansehen"),
                         action: { NSWorkspace.shared.open(release.url) },
-                        secondaryTitle: "Ausblenden",
+                        secondaryTitle: L("Ausblenden"),
                         secondaryAction: { appState.appUpdateService.dismissedUpstreamVersion = release.version }
                     )
+                }
+
+                if appState.appSettings.showsWhisperSmallNotice {
+                    whisperSmallNotice
                 }
 
                 if appState.offersTranscriptInstead, let last = appState.lastInsertion {
                     NoticeRow(
                         icon: "arrow.uturn.backward",
-                        title: "Wortgenau statt \(appState.displayName(for: last.mode))",
-                        detail: "Ersetzt den eben eingef\u{00FC}gten Text durch dein w\u{00F6}rtliches Diktat.",
-                        actionTitle: "Ersetzen",
+                        title: L("Wortgenau statt \(appState.displayName(for: last.mode))"),
+                        detail: L("Ersetzt den eben eingef\u{00FC}gten Text durch dein w\u{00F6}rtliches Diktat."),
+                        actionTitle: L("Ersetzen"),
                         action: { appState.insertTranscriptInstead() }
                     )
                 }
@@ -134,11 +149,11 @@ struct MenuBarView: View {
                 ForEach(appState.unfinishedRecordings) { item in
                     NoticeRow(
                         icon: "waveform.badge.exclamationmark",
-                        title: "Aufnahme ohne Text",
-                        detail: UnfinishedRecordings.label(for: item) + " Bleibt 24 Stunden gesichert.",
-                        actionTitle: "Transkribieren",
+                        title: L("Aufnahme ohne Text"),
+                        detail: UnfinishedRecordings.label(for: item) + " " + L("Bleibt 24 Stunden gesichert."),
+                        actionTitle: L("Transkribieren"),
                         action: { appState.transcribeUnfinished(item) },
-                        secondaryTitle: "L\u{00F6}schen",
+                        secondaryTitle: L("L\u{00F6}schen"),
                         secondaryAction: { appState.deleteUnfinished(item) }
                     )
                 }
@@ -156,20 +171,20 @@ struct MenuBarView: View {
                 case .noInput:
                     NoticeRow(
                         icon: "mic.slash",
-                        title: "Kein Mikrofon gefunden",
-                        detail: "Bei zugeklapptem MacBook ein Headset oder externes Mikrofon anschlie\u{00DF}en.",
+                        title: L("Kein Mikrofon gefunden"),
+                        detail: L("Bei zugeklapptem MacBook ein Headset oder externes Mikrofon anschlie\u{00DF}en."),
                         tint: BlitztextTheme.danger,
-                        actionTitle: "Ton",
+                        actionTitle: L("Ton"),
                         action: { MicrophoneCheck.openSoundSettings() }
                     )
                 case .quiet(let percent):
                     NoticeRow(
                         icon: "speaker.wave.1",
-                        title: "Mikrofon sehr leise eingestellt (\(percent) %)",
-                        detail: "Dann gehen W\u{00F6}rter verloren. \u{201E}Lauter stellen\u{201C} setzt den Eingang auf \(Int(MicrophoneCheck.raisedVolume * 100)) %.",
-                        actionTitle: "Lauter stellen",
+                        title: L("Mikrofon sehr leise eingestellt (\(percent) %)"),
+                        detail: L("Dann gehen W\u{00F6}rter verloren. \u{201E}Lauter stellen\u{201C} setzt den Eingang auf \(Int(MicrophoneCheck.raisedVolume * 100)) %."),
+                        actionTitle: L("Lauter stellen"),
                         action: { appState.raiseMicrophoneVolume() },
-                        secondaryTitle: "Ton",
+                        secondaryTitle: L("Ton"),
                         secondaryAction: { MicrophoneCheck.openSoundSettings() }
                     )
                 case nil:
@@ -178,15 +193,15 @@ struct MenuBarView: View {
 
                 // One shape for everything: a title and a card. The modes come last, their
                 // number varies.
-                section("Diktieren") { dictationCard }
+                section(L("Diktieren")) { dictationCard }
 
                 if let entry = appState.history.entries.first {
-                    section("Letzter Text") { lastMessage(entry) }
+                    section(L("Letzter Text")) { lastMessage(entry) }
                 }
 
                 section("Meeting") { meetingCard }
 
-                section("Modi") {
+                section(L("Modi")) {
                     modeList
                         .glassPanel()
                 }
@@ -195,11 +210,6 @@ struct MenuBarView: View {
             .padding(.bottom, 16)
     }
 
-    /// Up to this many modes show at once; with more own modes the list scrolls, so the
-    /// window stays on the screen.
-    private static let visibleModeRows = 8
-    private static let modeRowHeight: CGFloat = 37
-
     private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             SectionHeader(title: title)
@@ -207,36 +217,41 @@ struct MenuBarView: View {
         }
     }
 
-    @ViewBuilder
+    /// The most used modes and a row to the others: the window keeps its height however
+    /// many own modes there are (`ModeUsage.split`).
     private var modeList: some View {
-        let modes = appState.menuModes
-        let list = VStack(spacing: 0) {
-            ForEach(Array(modes.enumerated()), id: \.element) { index, type in
-                if index > 0 {
-                    Divider().opacity(0.5).padding(.leading, 54).padding(.trailing, 12)
-                }
-                WorkflowRowView(
-                    type: type,
-                    enabled: appState.isWorkflowAvailable(type),
-                    customName: appState.displayName(for: type),
-                    subtitle: appState.workflowSubtitle(for: type),
-                    hotkeyLabel: appState.hotkeyLabel(for: type),
-                    compact: true
-                ) {
-                    appState.startWorkflow(type)
+        let modes = appState.mainPageModes
+        return VStack(spacing: 0) {
+            modeRows(modes.main)
+            if !modes.more.isEmpty {
+                modeDivider
+                MoreModesRow(count: modes.more.count) {
+                    appState.page = .moreModes
                 }
             }
         }
         .padding(.vertical, 4)
+    }
 
-        if modes.count > Self.visibleModeRows {
-            // Half a row more than fits shows that there is more below.
-            ScrollView {
-                list
+    private var modeDivider: some View {
+        Divider().opacity(0.5).padding(.leading, 54).padding(.trailing, 12)
+    }
+
+    private func modeRows(_ modes: [WorkflowType]) -> some View {
+        ForEach(Array(modes.enumerated()), id: \.element) { index, type in
+            if index > 0 {
+                modeDivider
             }
-            .frame(height: (CGFloat(Self.visibleModeRows) + 0.5) * Self.modeRowHeight)
-        } else {
-            list
+            WorkflowRowView(
+                type: type,
+                enabled: appState.isWorkflowAvailable(type),
+                customName: appState.displayName(for: type),
+                subtitle: appState.workflowSubtitle(for: type),
+                hotkeyLabel: appState.hotkeyLabel(for: type),
+                compact: true
+            ) {
+                appState.startWorkflow(type)
+            }
         }
     }
 
@@ -273,6 +288,35 @@ struct MenuBarView: View {
             .help("Einstellungen")
             .accessibilityLabel("Einstellungen")
         }
+    }
+
+    /// Once after the update that removed Whisper Small, for people who dictated with it.
+    private var whisperSmallNotice: some View {
+        let base = L("Whisper Small gibt es nicht mehr. DoMa Talk erkennt jetzt mit Parakeet Ultra, genauer und schneller.")
+        let missing = !appState.selectedLocalModelIsInstalled && !appState.isDownloadingLocalModel
+        let detail: String
+        if let progress = appState.localModelDownloadProgress {
+            detail = base.appendingSentence(L("Parakeet Ultra wird geladen (\(Int(progress * 100)) %)."))
+        } else if missing {
+            detail = base.appendingSentence(L("Parakeet Ultra ist noch nicht geladen."))
+        } else {
+            detail = base
+        }
+        return NoticeRow(
+            icon: "waveform",
+            title: L("Parakeet Ultra statt Whisper Small"),
+            detail: detail,
+            actionTitle: missing ? L("Laden") : "OK",
+            action: {
+                if missing {
+                    appState.installSelectedLocalModel()
+                } else {
+                    appState.dismissWhisperSmallNotice()
+                }
+            },
+            secondaryTitle: missing ? L("Sp\u{00E4}ter") : nil,
+            secondaryAction: missing ? { appState.dismissWhisperSmallNotice() } : nil
+        )
     }
 
     private var setupHero: some View {
@@ -396,31 +440,17 @@ struct MenuBarView: View {
                 Spacer(minLength: 0)
             }
 
-            HStack(spacing: 8) {
-                Text("Modell")
-                    .font(.ui(12))
-                    .foregroundStyle(.secondary)
-
-                Picker("", selection: Binding(
-                    get: { appState.selectedLocalModelName },
-                    set: { appState.appSettings.selectedLocalTranscriptionModelName = $0 }
-                )) {
-                    ForEach(modelOptions) { model in
-                        Text(model.pickerLabel)
-                            .tag(model.id)
-                    }
-                }
-                .labelsHidden()
-                .frame(maxWidth: .infinity)
-                .controlSize(.small)
-                .disabled(appState.isDownloadingLocalModel)
-            }
+            SpeechModelMenu(
+                options: modelOptions,
+                selected: appState.selectedLocalModelName,
+                disabled: appState.isDownloadingLocalModel
+            ) { appState.appSettings.selectedLocalTranscriptionModelName = $0 }
 
             if let progress = appState.localModelDownloadProgress {
                 VStack(alignment: .leading, spacing: 4) {
                     ProgressView(value: progress)
                         .tint(BlitztextTheme.accent)
-                    Text(appState.localModelDownloadStatusText ?? "Modell wird geladen ...")
+                    Text(appState.localModelDownloadStatusText ?? L("Modell wird geladen ..."))
                         .font(.ui(11))
                         .foregroundStyle(.secondary)
                 }
@@ -454,8 +484,8 @@ struct MenuBarView: View {
     private var dictationTitle: String {
         let hotkey = appState.hotkeyLabel(for: .tapTalk)
         switch appState.appSettings.hotkeyMode {
-        case .hold: return "\(hotkey) halten und sprechen"
-        default: return "\(hotkey) dr\u{00FC}cken und sprechen"
+        case .hold: return L("\(hotkey) halten und sprechen")
+        default: return L("\(hotkey) dr\u{00FC}cken und sprechen")
         }
     }
 
@@ -467,22 +497,22 @@ struct MenuBarView: View {
     private var aiStatusText: String {
         let engine = appState.appSettings.rewriteEngine
         if TextRewriter.runsLocally(engine: engine) {
-            return "Sprache und KI-Modi bleiben auf diesem Mac."
+            return L("Sprache und KI-Modi bleiben auf diesem Mac.")
         }
         if appState.isAIProviderReady, let provider = appState.aiProvider?.provider {
-            return "Sprache bleibt auf diesem Mac, KI-Modi \u{00FC}ber \(provider.displayName)."
+            return L("Sprache bleibt auf diesem Mac, KI-Modi \u{00FC}ber \(provider.displayName).")
         }
-        return "Sprache bleibt auf diesem Mac. KI-Modi brauchen Apple Intelligence oder einen API-Key."
+        return L("Sprache bleibt auf diesem Mac. KI-Modi brauchen Apple Intelligence oder einen API-Key.")
     }
 
     private func modePanelSubtitle(selectedModelInstalled: Bool) -> String {
         if appState.isDownloadingLocalModel {
-            return appState.localModelDownloadStatusText ?? "Lokales Modell wird geladen."
+            return appState.localModelDownloadStatusText ?? L("Lokales Modell wird geladen.")
         }
         if selectedModelInstalled {
-            return "Der Text landet direkt am Cursor."
+            return L("Der Text landet direkt am Cursor.")
         }
-        return "\(appState.selectedLocalModelDisplayName) ist noch nicht installiert."
+        return L("\(appState.selectedLocalModelDisplayName) ist noch nicht installiert.")
     }
 
     /// The last result as a sent message, like on iOS. A click copies it.
@@ -526,12 +556,13 @@ struct MenuBarView: View {
         .accessibilityLabel("Letzter Text: \(entry.text)")
     }
 
-    private static let relativeFormatter: RelativeDateTimeFormatter = {
+    /// In the UI language, so it changes with the language picker.
+    private static var relativeFormatter: RelativeDateTimeFormatter {
         let formatter = RelativeDateTimeFormatter()
-        formatter.locale = Locale(identifier: "de_DE")
+        formatter.locale = UIText.locale
         formatter.unitsStyle = .full
         return formatter
-    }()
+    }
 
     private static func relativeTime(_ date: Date) -> String {
         relativeFormatter.localizedString(for: date, relativeTo: Date())
@@ -554,7 +585,7 @@ struct MenuBarView: View {
                     .fixedSize()
             }
             .buttonStyle(.glassAction)
-            .help("Sprachmemo oder WhatsApp-Sprachnachricht transkribieren. Du kannst Dateien auch auf das DoMa-Talk-Symbol im Finder ziehen.")
+            .help("Sprachmemo oder WhatsApp-Sprachnachricht transkribieren. Du kannst Dateien auch auf das DoMa-Talk-Symbol im Finder ziehen. Aufnahmen mit mehreren Personen wertet \u{201E}Meetings\u{201C} aus.")
 
             Button {
                 appState.page = .history
@@ -600,13 +631,34 @@ struct MenuBarView: View {
 
     private var historyPage: some View {
         VStack(spacing: 0) {
-            PageHeader(title: "Verlauf", onBack: { appState.page = .main })
+            PageHeader(title: L("Verlauf"), onBack: { appState.page = .main })
 
             Divider().opacity(0.16)
 
             HistoryListView(appState: appState)
         }
         .frame(height: 520)
+    }
+
+    // MARK: - More Modes Page
+
+    /// The modes the main page leaves out, in the order of the settings. A page of its own
+    /// like "Verlauf", so the main page never changes its height.
+    private var moreModesPage: some View {
+        VStack(spacing: 0) {
+            PageHeader(title: L("Weitere Modi"), onBack: { appState.page = .main })
+
+            Divider().opacity(0.16)
+
+            FittingScrollView(maxHeight: max(160, appState.popoverHeightLimit - 60)) {
+                VStack(spacing: 0) {
+                    modeRows(appState.mainPageModes.more)
+                }
+                .padding(.vertical, 4)
+                .glassPanel()
+                .padding(16)
+            }
+        }
     }
 
     // MARK: - Workflow Page
@@ -624,6 +676,60 @@ struct MenuBarView: View {
                 Divider().opacity(0.16)
 
                 WorkflowActiveView(workflow: workflow, onStop: { appState.stopCurrentWorkflow() })
+            }
+        }
+    }
+}
+
+// MARK: - More Modes Row
+
+/// The last row of the mode list: leads to the modes the main page leaves out.
+struct MoreModesRow: View {
+    let count: Int
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(alignment: .center, spacing: 12) {
+                Image(systemName: "ellipsis")
+                    .font(.ui(12, .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 26, height: 26)
+                    .background(Circle().fill(BlitztextTheme.inset))
+
+                Text("Weitere Modi")
+                    .font(.ui(13.5, .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+
+                Spacer(minLength: 6)
+
+                Text("\(count)")
+                    .font(.ui(12.5))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+
+                Image(systemName: "chevron.right")
+                    .font(.ui(11, .semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 5)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(isHovered ? Color.primary.opacity(0.05) : Color.clear)
+            )
+            .padding(.horizontal, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(count == 1 ? "Ein weiterer Modus" : "\(count) weitere Modi")
+        .accessibilityLabel("Weitere Modi, \(count)")
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.12)) {
+                isHovered = hovering
             }
         }
     }
@@ -665,11 +771,11 @@ struct WorkflowActiveView: View {
     /// modes say which step runs.
     private var runningMessage: String {
         guard case .running(let message) = workflow.phase, !message.isEmpty else {
-            return "Wird transkribiert \u{2026}"
+            return L("Wird transkribiert \u{2026}")
         }
         switch workflow.type {
         case .tapTalk, .localTapTalk:
-            return message == LocalTranscriptionService.slowPreparationMessage ? message : "Wird transkribiert \u{2026}"
+            return message == LocalTranscriptionService.slowPreparationMessage ? message : L("Wird transkribiert \u{2026}")
         default:
             return message
         }
@@ -776,28 +882,175 @@ private func errorView(message: String, onRetry: @escaping () -> Void) -> some V
     }
 }
 
-/// Shows its content at its own height and scrolls only when that is taller than
-/// `maxHeight`, so a popover sized by its content stays on the screen.
-private struct FittingScrollView<Content: View>: View {
-    let maxHeight: CGFloat
-    @ViewBuilder let content: Content
+/// The speech model choice on the main page: the chosen model, and on a click every model
+/// with bars for accuracy and speed and a star on the one recommended for this Mac. A plain
+/// pop-up menu cannot draw bars, so the list opens inside the card.
+struct SpeechModelMenu: View {
+    let options: [LocalTranscriptionModel]
+    let selected: String
+    var disabled = false
+    let select: (String) -> Void
 
-    @State private var contentHeight: CGFloat = 0
+    /// Snapshots draw the list open.
+    static var debugStartsOpen = false
+    @State private var isOpen = SpeechModelMenu.debugStartsOpen
+
+    private static let barWidth: CGFloat = 46
+
+    private var selectedModel: LocalTranscriptionModel? {
+        options.first { $0.id == LocalTranscriptionService.normalizedModelName(selected) }
+    }
 
     var body: some View {
-        if contentHeight > maxHeight {
-            ScrollView(.vertical) {
-                measured
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.15)) { isOpen.toggle() }
+            } label: {
+                HStack(spacing: 8) {
+                    Text("Modell")
+                        .font(.ui(12))
+                        .foregroundStyle(.secondary)
+                    Text(selectedModel?.displayName ?? LocalTranscriptionModel.displayName(for: selected))
+                        .font(.ui(12, .medium))
+                        .lineLimit(1)
+                    if selectedModel?.isRecommended == true {
+                        recommendationStar
+                    }
+                    Spacer(minLength: 4)
+                    Image(systemName: isOpen ? "chevron.up" : "chevron.down")
+                        .font(.ui(10, .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(BlitztextTheme.inset, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .contentShape(Rectangle())
             }
-            .frame(height: maxHeight)
-        } else {
-            measured
+            .buttonStyle(.plain)
+            .disabled(disabled)
+            .accessibilityLabel("Modell: \(selectedModel?.displayName ?? selected)")
+            .accessibilityHint(isOpen ? "Liste schlie\u{00DF}en" : "Alle Modelle zeigen")
+
+            if isOpen && !disabled {
+                list
+            }
         }
     }
 
-    private var measured: some View {
-        content
-            .fixedSize(horizontal: false, vertical: true)
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+    private var list: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 10) {
+                Spacer(minLength: 0)
+                columnTitle(L("Genauigkeit"))
+                columnTitle(L("Tempo"))
+            }
+            .padding(.horizontal, 8)
+
+            ForEach(options) { model in
+                row(model)
+            }
+
+            if options.contains(where: { $0.id != ParakeetTranscriber.modelName }) {
+                Text(SpeechModelRecommendation.meetingNote)
+                    .font(.ui(10.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 8)
+                    .padding(.top, 6)
+            }
+        }
+    }
+
+    private func columnTitle(_ title: String) -> some View {
+        Text(title)
+            .font(.ui(9.5))
+            .foregroundStyle(.secondary)
+            .frame(width: Self.barWidth, alignment: .leading)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+    }
+
+    private func row(_ model: LocalTranscriptionModel) -> some View {
+        let isSelected = model.id == LocalTranscriptionService.normalizedModelName(selected)
+        let rating = model.rating
+        return Button {
+            select(model.id)
+            withAnimation(.easeInOut(duration: 0.15)) { isOpen = false }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "checkmark")
+                    .font(.ui(10, .bold))
+                    .foregroundStyle(BlitztextTheme.accent)
+                    .opacity(isSelected ? 1 : 0)
+                    .frame(width: 12)
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 5) {
+                        Text(model.displayName)
+                            .font(.ui(12, isSelected ? .semibold : .regular))
+                            .lineLimit(1)
+                        if model.isRecommended {
+                            recommendationStar
+                        }
+                    }
+                    if let note = note(for: model) {
+                        Text(note)
+                            .font(.ui(10))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 4)
+                bar(rating?.accuracy)
+                bar(rating?.speed)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(isSelected ? BlitztextTheme.tonal : .clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityText(model, rating: rating))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    private func note(for model: LocalTranscriptionModel) -> String? {
+        switch (model.isRecommended, model.isInstalled) {
+        case (true, true): return SpeechModelRecommendation.label
+        case (true, false): return L("\(SpeechModelRecommendation.label), nicht installiert")
+        case (false, false): return L("Nicht installiert")
+        case (false, true): return nil
+        }
+    }
+
+    private var recommendationStar: some View {
+        Image(systemName: "star.fill")
+            .font(.ui(9.5))
+            .foregroundStyle(BlitztextTheme.accent)
+            .help(SpeechModelRecommendation.label)
+            .accessibilityLabel(SpeechModelRecommendation.label)
+    }
+
+    @ViewBuilder
+    private func bar(_ value: Double?) -> some View {
+        ZStack(alignment: .leading) {
+            Capsule().fill(BlitztextTheme.inset)
+            if let value {
+                Capsule()
+                    .fill(BlitztextTheme.accent)
+                    .frame(width: Self.barWidth * min(max(value, 0), 1))
+            }
+        }
+        .frame(width: Self.barWidth, height: 4)
+    }
+
+    private func accessibilityText(_ model: LocalTranscriptionModel, rating: LocalModelRating?) -> String {
+        var parts = [model.displayName]
+        if let note = note(for: model) { parts.append(note) }
+        if let rating {
+            parts.append(L("Genauigkeit \(Int((rating.accuracy * 10).rounded())) von 10"))
+            parts.append(L("Tempo \(Int((rating.speed * 10).rounded())) von 10"))
+        }
+        return parts.joined(separator: ", ")
     }
 }
