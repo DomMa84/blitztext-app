@@ -128,7 +128,7 @@ final class AppUpdateService {
 
         updaterController.startUpdater()
         didStartUpdater = true
-        statusText = "DoMa Talk hält sich über Sparkle aktuell."
+        statusText = L("DoMa Talk hält sich über Sparkle aktuell.")
         canCheckForUpdates = updaterController.updater.canCheckForUpdates
     }
 
@@ -143,7 +143,7 @@ final class AppUpdateService {
         }
 
         startIfConfigured()
-        statusText = "Suche nach Updates …"
+        statusText = L("Suche nach Updates …")
         NotificationCenter.default.post(name: .dismissPopover, object: nil)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
             self?.updaterController.checkForUpdates(nil)
@@ -168,7 +168,7 @@ final class AppUpdateService {
             upstreamRelease = UpstreamRelease.isNewer(latest.version, than: Self.currentVersion) ? latest : nil
             upstreamCheckError = nil
         } catch {
-            upstreamCheckError = "Das Original war gerade nicht erreichbar. Sp\u{00E4}ter noch einmal versuchen."
+            upstreamCheckError = L("Das Original war gerade nicht erreichbar. Sp\u{00E4}ter noch einmal versuchen.")
         }
         upstreamCheckedAt = Date()
     }
@@ -221,8 +221,8 @@ final class AppUpdateService {
 
     private static func configurationHint(isConfigured: Bool) -> String {
         if isConfigured {
-            return "Updates werden über den hinterlegten Sparkle-Feed verteilt."
+            return L("Updates werden über den hinterlegten Sparkle-Feed verteilt.")
         }
-        return "Für Auto-Updates fehlen noch Feed-URL oder öffentlicher Sparkle-Key im Build."
+        return L("Für Auto-Updates fehlen noch Feed-URL oder öffentlicher Sparkle-Key im Build.")
     }
 }

@@ -53,6 +53,11 @@ struct SettingsContentView: View {
         }
         .frame(minWidth: Self.windowSize.width, minHeight: 480)
         .background(BlitztextTheme.page)
+        // From 27.3 on the grant can switch between all and chosen apps while the window
+        // stays open; read it again whenever a window comes to the front. Below 27.3 as before.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            if appState.hasProtectionOverride { appState.refreshAccessibilityPermission() }
+        }
         .onAppear {
             appState.refreshAccessibilityPermission()
             // Without a speech model nothing works, so that area comes first then.
@@ -73,12 +78,12 @@ enum SettingsPane: Int, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .general: return "Allgemein"
-        case .dictation: return "Diktat"
-        case .workflows: return "Modi"
-        case .models: return "Modelle"
+        case .general: return L("Allgemein")
+        case .dictation: return L("Diktat")
+        case .workflows: return L("Modi")
+        case .models: return L("Modelle")
         case .meeting: return "Meeting"
-        case .dictionary: return "W\u{00F6}rterbuch"
+        case .dictionary: return L("W\u{00F6}rterbuch")
         }
     }
 
@@ -119,14 +124,15 @@ private struct SectionLabel: View {
 
 // MARK: - System sections (in "Allgemein")
 
-/// Shown at the top of "Allgemein" only while pasting is not allowed yet.
+/// Shown at the top of "Allgemein" only while pasting is not allowed yet, or from macOS 27.3
+/// on while it is allowed for chosen apps only.
 struct PermissionWarningSection: View {
     @Bindable var appState: AppState
     @State private var isResetting = false
     @State private var resetErrorText: String?
 
     var body: some View {
-        SettingsSection(title: "Berechtigungen") {
+        SettingsSection(title: L("Berechtigungen")) {
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.ui(12, .semibold))
@@ -134,11 +140,11 @@ struct PermissionWarningSection: View {
                     .frame(width: 18, height: 18)
 
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Direktes Einf\u{00FC}gen ist noch nicht freigegeben.")
+                    Text(AccessibilityGrantTexts.settingsTitle(appState.accessibilityStatus))
                         .font(.ui(11.5, .semibold))
                         .foregroundStyle(.primary)
 
-                    Text("\u{00D6}ffne Bedienungshilfen und aktiviere DoMa Talk. Steht DoMa Talk dort schon auf an, hier die Freigabe zur\u{00FC}cksetzen und danach neu erlauben.")
+                    Text(AccessibilityGrantTexts.settingsDetail(appState.accessibilityStatus))
                         .font(.ui(12))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -167,11 +173,18 @@ struct PermissionWarningSection: View {
                     resetButton
                 }
             }
+            if appState.accessibilityStatus.showsPartial {
+                // A wrong reading must not cost a working Mac its paste: this hides the
+                // warnings; the dictation still stays on the clipboard (`pasteClipboard`).
+                Button(AccessibilityGrantTexts.dismissPartialButton) { appState.dismissPartialGrant() }
+                    .buttonStyle(SubtleButtonStyle())
+                    .help(AccessibilityGrantTexts.dismissPartialHelp)
+            }
         }
     }
 
     private var openButton: some View {
-        Button("Bedienungshilfen \u{00F6}ffnen") {
+        Button(AccessibilityGrantTexts.openButton(hasProtectionOverride: appState.hasProtectionOverride)) {
             appState.requestAccessibilityPermission()
         }
         .buttonStyle(SubtleButtonStyle())
@@ -186,11 +199,16 @@ struct PermissionWarningSection: View {
 
     private var resetButton: some View {
         Button("Freigabe zur\u{00FC}cksetzen") {
+            // From 27.3 on a reset would remove a grant that still works: the steps by hand.
+            if appState.hasProtectionOverride {
+                resetErrorText = AccessibilityGrantTexts.repairSteps
+                return
+            }
             isResetting = true
             resetErrorText = nil
             Task {
                 if !(await appState.resetAccessibilityPermission()) {
-                    resetErrorText = "Zur\u{00FC}cksetzen hat nicht geklappt. In Bedienungshilfen DoMa Talk mit \u{201E}\u{2212}\u{201C} entfernen und neu hinzuf\u{00FC}gen."
+                    resetErrorText = L("Zur\u{00FC}cksetzen hat nicht geklappt. In Bedienungshilfen DoMa Talk mit \u{201E}\u{2212}\u{201C} entfernen und neu hinzuf\u{00FC}gen.")
                 }
                 isResetting = false
             }
@@ -212,7 +230,7 @@ struct InstallationWarningSection: View {
     }
 
     var body: some View {
-        SettingsSection(title: "Installation") {
+        SettingsSection(title: L("Installation")) {
 
             Text(installationHeadline)
                 .font(.ui(11.5, .semibold))
@@ -269,13 +287,13 @@ struct InstallationWarningSection: View {
     private var installationHeadline: String {
         switch currentInstallLocation {
         case .applications:
-            return "DoMa Talk liegt am richtigen Ort."
+            return L("DoMa Talk liegt am richtigen Ort.")
         case .userApplications:
-            return "DoMa Talk liegt noch in ~/Applications."
+            return L("DoMa Talk liegt noch in ~/Applications.")
         case .outsideApplications:
-            return "DoMa Talk liegt noch nicht in /Applications."
+            return L("DoMa Talk liegt noch nicht in /Applications.")
         case .unknown:
-            return "Der Installationsort konnte nicht sicher erkannt werden."
+            return L("Der Installationsort konnte nicht sicher erkannt werden.")
         }
     }
 
@@ -283,15 +301,15 @@ struct InstallationWarningSection: View {
         switch currentInstallLocation {
         case .applications:
             if BlitztextInstallLocationService.otherInstalledBundleURLs.isEmpty {
-                return "Für stabile Login-Items und Updates nur diese Kopie weiterverwenden."
+                return L("Für stabile Login-Items und Updates nur diese Kopie weiterverwenden.")
             }
-            return "Diese Kopie ist korrekt. Zusätzliche Kopien solltest du später entfernen."
+            return L("Diese Kopie ist korrekt. Zusätzliche Kopien solltest du später entfernen.")
         case .userApplications:
-            return "Für Team-Rollouts und saubere Updates sollte DoMa Talk nur aus /Applications laufen."
+            return L("Für Team-Rollouts und saubere Updates sollte DoMa Talk nur aus /Applications laufen.")
         case .outsideApplications:
-            return "Verschiebe DoMa Talk einmal nach /Applications, damit Anmeldestart und spätere Updates sauber bleiben."
+            return L("Verschiebe DoMa Talk einmal nach /Applications, damit Anmeldestart und spätere Updates sauber bleiben.")
         case .unknown:
-            return "Öffne DoMa Talk möglichst direkt aus /Applications."
+            return L("Öffne DoMa Talk möglichst direkt aus /Applications.")
         }
     }
 
@@ -320,7 +338,7 @@ struct LaunchAtLoginSection: View {
     @State private var launchAtLoginService = LaunchAtLoginService()
 
     var body: some View {
-        SettingsSection(title: "Beim Anmelden") {
+        SettingsSection(title: L("Beim Anmelden")) {
 
             Toggle("DoMa Talk automatisch starten", isOn: Binding(
                 get: { launchAtLoginService.isEnabled },
@@ -355,7 +373,7 @@ struct AboutBlitztextSection: View {
     static let originalURL = "https://github.com/cmagnussen/blitztext-app"
 
     var body: some View {
-        SettingsSection(title: "\u{00DC}ber DoMa Talk") {
+        SettingsSection(title: L("\u{00DC}ber DoMa Talk")) {
 
             HStack(spacing: 10) {
                 Text("Version \(appVersion)")
@@ -417,7 +435,7 @@ struct AboutBlitztextSection: View {
                     .fixedSize(horizontal: false, vertical: true)
 
                 HStack(spacing: 10) {
-                    Button(appState.appUpdateService.isCheckingUpstream ? "Sucht \u{2026}" : "Original pr\u{00FC}fen") {
+                    Button(appState.appUpdateService.isCheckingUpstream ? L("Sucht \u{2026}") : L("Original pr\u{00FC}fen")) {
                         Task { await appState.appUpdateService.checkUpstream() }
                     }
                     .buttonStyle(SubtleButtonStyle())
@@ -491,7 +509,9 @@ struct AboutBlitztextSection: View {
                 Toggle("Einstellungen, API-Keys und Modelle l\u{00F6}schen", isOn: $deleteLocalDataOnCleanup)
                     .toggleStyle(.trailingSwitch)
 
-                Text("Entfernt auch den Anmeldestart. Danach DoMa Talk beenden und die App aus /Applications l\u{00F6}schen.")
+                Text(deleteLocalDataOnCleanup
+                    ? "Entfernt auch den Anmeldestart. DoMa Talk beendet sich danach, dann die App aus /Applications l\u{00F6}schen."
+                    : "Entfernt auch den Anmeldestart. Danach DoMa Talk beenden und die App aus /Applications l\u{00F6}schen.")
                     .font(.ui(12))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -549,15 +569,15 @@ struct AboutBlitztextSection: View {
     private var upstreamStatus: String {
         let updates = appState.appUpdateService
         if let release = updates.upstreamRelease {
-            return "Im Original gibt es Version \(release.version), du hast \(appVersion)."
+            return L("Im Original gibt es Version \(release.version), du hast \(appVersion).")
         }
         if let error = updates.upstreamCheckError {
             return error
         }
         if let checked = updates.upstreamCheckedAt {
-            return "Keine neuere Version im Original. Zuletzt nachgesehen: \(checked.formatted(date: .abbreviated, time: .shortened))."
+            return L("Keine neuere Version im Original. Zuletzt nachgesehen: \(checked.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: UIText.locale))).")
         }
-        return "Noch nicht nachgesehen."
+        return L("Noch nicht nachgesehen.")
     }
 
     private var appVersion: String {
@@ -571,6 +591,11 @@ struct AboutBlitztextSection: View {
         cleanupStatusText = nil
         cleanupErrorText = nil
 
+        if deleteLocalDataOnCleanup {
+            // First, so nothing running writes history, meetings or a kept recording back
+            // into the folder (and seals it with a new key) after it is gone.
+            appState.closeLocalDataForCleanup()
+        }
         let report = deleteLocalDataOnCleanup
             ? BlitztextCleanupService.cleanupUserData()
             : BlitztextCleanupService.removeLaunchAtLoginRegistration()
@@ -581,23 +606,37 @@ struct AboutBlitztextSection: View {
             appState.aiKeyRevision += 1
         }
 
-        if report.failedItems.isEmpty {
-            cleanupStatusText = deleteLocalDataOnCleanup
-                ? "Anmeldestart und lokale Daten wurden bereinigt. Jetzt DoMa Talk beenden und aus /Applications löschen."
-                : "Anmeldestart wurde deaktiviert. Jetzt DoMa Talk beenden und aus /Applications löschen."
-            showCleanupOptions = false
+        let urlsToReveal = report.knownInstallBundleURLs.isEmpty
+            ? [BlitztextInstallLocationService.bundleURL]
+            : report.knownInstallBundleURLs
+        let failureSummary = report.failedItems
+            .map { "\($0.name): \($0.errorDescription)" }
+            .joined(separator: "\n")
 
-            let urlsToReveal = report.knownInstallBundleURLs.isEmpty
-                ? [BlitztextInstallLocationService.bundleURL]
-                : report.knownInstallBundleURLs
+        if deleteLocalDataOnCleanup {
+            // Without its data this session must not go on: a new recording would write audio
+            // that no store takes any more. Blitztext quits, also after a partial cleanup,
+            // which says first what is left.
+            if !report.failedItems.isEmpty {
+                let alert = NSAlert()
+                alert.messageText = L("Nicht alles konnte bereinigt werden")
+                alert.informativeText = failureSummary + L("\n\nDoMa Talk wird jetzt beendet.")
+                alert.alertStyle = .warning
+                alert.runModal()
+            }
+            revealInFinder(urls: urlsToReveal)
+            NSApp.terminate(nil)
+            return
+        }
+
+        if report.failedItems.isEmpty {
+            cleanupStatusText = L("Anmeldestart wurde deaktiviert. Jetzt DoMa Talk beenden und aus /Applications löschen.")
+            showCleanupOptions = false
             revealInFinder(urls: urlsToReveal)
             return
         }
 
-        let failureSummary = report.failedItems
-            .map { "\($0.url.lastPathComponent): \($0.errorDescription)" }
-            .joined(separator: "\n")
-        cleanupErrorText = "Nicht alles konnte bereinigt werden:\n\(failureSummary)"
+        cleanupErrorText = L("Nicht alles konnte bereinigt werden:\n\(failureSummary)")
     }
 
     private func revealInFinder(urls: [URL]) {
@@ -612,7 +651,7 @@ struct AboutBlitztextSection: View {
 /// second copy here would change the same values from two places.
 struct MeetingNotesSection: View {
     var body: some View {
-        SettingsSection(title: "Aufnahmen") {
+        SettingsSection(title: L("Aufnahmen")) {
             Text("Online-Meeting, Live-Notizen und Zusammenfassung w\u{00E4}hlst du beim Start eines Meetings. DoMa Talk merkt sich die letzte Wahl.")
                 .font(.ui(12))
                 .fixedSize(horizontal: false, vertical: true)
@@ -630,8 +669,7 @@ struct CustomizeSettingsView: View {
     @Bindable var appState: AppState
     var pane: SettingsPane = .general
     @State private var newTerm = ""
-    @State private var newSpoken = ""
-    @State private var newWritten = ""
+    @State private var transferStatus: String?
     @State private var showsImproverPrompt = false
     @State private var showsDampfPrompt = false
 
@@ -645,19 +683,19 @@ struct CustomizeSettingsView: View {
 
     private var installedModelsText: String {
         let count = installedLocalModels.count
-        return count == 1 ? "1 Modell f\u{00FC}r die Spracherkennung installiert." : "\(count) Modelle f\u{00FC}r die Spracherkennung installiert."
+        return count == 1 ? L("1 Modell f\u{00FC}r die Spracherkennung installiert.") : L("\(count) Modelle f\u{00FC}r die Spracherkennung installiert.")
     }
 
     private var aiEngineStatusText: String {
         switch TextRewriter.localAvailability {
         case .available:
             return appState.appSettings.rewriteEngine == .automatic
-                ? "Apple Intelligence ist bereit. Umformulieren läuft auf diesem Mac."
-                : "Umformulieren läuft über den Modell-Anbieter unten."
+                ? L("Apple Intelligence ist bereit. Umformulieren läuft auf diesem Mac.")
+                : L("Umformulieren läuft über den Modell-Anbieter unten.")
         case .unavailable(let reason):
             return appState.isAIProviderReady
-                ? "\(reason) Bis dahin übernimmt der Modell-Anbieter unten."
-                : "\(reason) Für die KI-Modi unten einen Modell-Anbieter mit API-Key hinterlegen."
+                ? L("\(reason) Bis dahin übernimmt der Modell-Anbieter unten.")
+                : L("\(reason) Für die KI-Modi unten einen Modell-Anbieter mit API-Key hinterlegen.")
         }
     }
 
@@ -665,7 +703,7 @@ struct CustomizeSettingsView: View {
         VStack(alignment: .leading, spacing: 18) {
 
             if pane == .general {
-            if !appState.accessibilityPermissionGranted {
+            if !appState.accessibilityPermissionGranted || appState.accessibilityStatus.showsPartial {
                 PermissionWarningSection(appState: appState)
             }
             if InstallationWarningSection.isNeeded {
@@ -674,6 +712,8 @@ struct CustomizeSettingsView: View {
 
             PipelineOverviewSection(appState: appState)
 
+            UILanguageSection()
+
             LaunchAtLoginSection()
 
             AboutBlitztextSection(appState: appState)
@@ -681,7 +721,7 @@ struct CustomizeSettingsView: View {
 
             if pane == .dictation {
             // MARK: Tastenkuerzel
-            SettingsSection(title: "Tastenk\u{00FC}rzel") {
+            SettingsSection(title: L("Tastenk\u{00FC}rzel")) {
 
                 VStack(spacing: 6) {
                     ForEach(appState.menuModes) { type in
@@ -731,7 +771,7 @@ struct CustomizeSettingsView: View {
             }
 
             // MARK: Aufnahme & Einfuegen
-            SettingsSection(title: "Aufnahme & Einf\u{00FC}gen") {
+            SettingsSection(title: L("Aufnahme & Einf\u{00FC}gen")) {
 
                 MicrophonePickerRow()
 
@@ -774,7 +814,7 @@ struct CustomizeSettingsView: View {
                     .toggleStyle(.trailingSwitch)
                     .font(.ui(11.5))
 
-                Text("Setzt Leerzeichen und Gro\u{00DF}- und Kleinschreibung passend zum Text davor und danach. DoMa Talk liest dazu das Textfeld \u{00FC}ber die Bedienungshilfen, Passwortfelder nie.")
+                Text("Setzt Leerzeichen und Gro\u{00DF}- und Kleinschreibung passend zum Text davor und danach, am Ende eines mehrzeiligen Textfelds auch ein Leerzeichen zum Weiterschreiben. DoMa Talk liest dazu das Textfeld \u{00FC}ber die Bedienungshilfen, Passwortfelder nie.")
                     .font(.ui(12))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -803,7 +843,7 @@ struct CustomizeSettingsView: View {
 
             if pane == .models {
             // MARK: Spracherkennung
-            SettingsSection(title: "Spracherkennung") {
+            SettingsSection(title: L("Spracherkennung")) {
 
                 Text("DoMa Talk transkribiert immer auf diesem Mac. Das Audio verlässt das Gerät nicht.")
                     .font(.ui(12))
@@ -814,7 +854,7 @@ struct CustomizeSettingsView: View {
                     Image(systemName: appState.selectedLocalModelIsInstalled ? "checkmark.circle.fill" : "arrow.down.circle.fill")
                         .font(.ui(11, .semibold))
                         .foregroundStyle(appState.selectedLocalModelIsInstalled ? BlitztextTheme.accent : .secondary)
-                    Text(appState.selectedLocalModelIsInstalled ? installedModelsText : "Das ausgewählte Modell wird beim Installieren lokal gespeichert.")
+                    Text(appState.selectedLocalModelIsInstalled ? installedModelsText : L("Das ausgewählte Modell wird beim Installieren lokal gespeichert."))
                         .font(.ui(12))
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -862,14 +902,26 @@ struct CustomizeSettingsView: View {
                     .disabled(appState.isDownloadingLocalModel)
                 }
 
+                Text(SpeechModelRecommendation.line(selected: appState.selectedLocalModelName))
+                    .font(.ui(11.5, .medium))
+                    .foregroundStyle(BlitztextTheme.accent)
+                    .fixedSize(horizontal: false, vertical: true)
+
                 if let rating = LocalModelRating.rating(for: appState.selectedLocalModelName) {
                     ModelRatingPanel(rating: rating, modelName: appState.selectedLocalModelName)
+                }
+
+                if LocalTranscriptionService.normalizedModelName(appState.selectedLocalModelName) != ParakeetTranscriber.modelName {
+                    Text(SpeechModelRecommendation.meetingNote)
+                        .font(.ui(10.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
                 if let progress = appState.localModelDownloadProgress {
                     VStack(alignment: .leading, spacing: 4) {
                         ProgressView(value: progress)
-                        Text(appState.localModelDownloadStatusText ?? "Modell wird geladen...")
+                        Text(appState.localModelDownloadStatusText ?? L("Modell wird geladen..."))
                             .font(.ui(12))
                             .foregroundStyle(.secondary)
                     }
@@ -892,13 +944,17 @@ struct CustomizeSettingsView: View {
                         .foregroundStyle(BlitztextTheme.danger)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+
+                Divider().opacity(0.3)
+
+                InstalledSpeechModelsView(appState: appState)
             }
 
             // MARK: Speicherort
             ModelStorageSection(appState: appState)
 
             // MARK: KI-Modi
-            SettingsSection(title: "KI-Modi") {
+            SettingsSection(title: L("KI-Modi")) {
 
                 Picker("", selection: $appState.appSettings.rewriteEngine) {
                     ForEach(TextRewriter.Engine.allCases) { engine in
@@ -942,9 +998,17 @@ struct CustomizeSettingsView: View {
             }
 
             if pane == .workflows {
+            ForEach([WorkflowType.tapTalk, .localTapTalk]) { type in
+                SettingsSection(title: appState.displayName(for: type)) {
+                    ModeSummary(appState: appState, type: type)
+                    PressReturnAfterInsertToggle(appState: appState, type: type)
+                }
+            }
+
             // MARK: Blitztext+
             SettingsSection(title: appState.displayName(for: .textImprover)) {
                 ModeSummary(appState: appState, type: .textImprover)
+                PressReturnAfterInsertToggle(appState: appState, type: .textImprover)
 
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Schreibstil")
@@ -971,7 +1035,7 @@ struct CustomizeSettingsView: View {
                 DisclosureGroup(isExpanded: $showsImproverPrompt) {
                     PromptEditor(
                         text: $appState.textImprovementSettings.systemPrompt,
-                        placeholder: "z.B. \"Schreibe pr\u{00E4}gnant und ohne F\u{00FC}llw\u{00F6}rter.\"",
+                        placeholder: L("z.B. \"Schreibe pr\u{00E4}gnant und ohne F\u{00FC}llw\u{00F6}rter.\""),
                         height: 64
                     )
                     .padding(.top, 6)
@@ -985,12 +1049,13 @@ struct CustomizeSettingsView: View {
             // MARK: Blitztext $%&!
             SettingsSection(title: appState.displayName(for: .dampfAblassen)) {
                 ModeSummary(appState: appState, type: .dampfAblassen)
+                PressReturnAfterInsertToggle(appState: appState, type: .dampfAblassen)
 
                 DisclosureGroup(isExpanded: $showsDampfPrompt) {
                     VStack(alignment: .leading, spacing: 6) {
                         PromptEditor(
                             text: $appState.dampfAblassenSettings.systemPrompt,
-                            placeholder: "z.B. \"Formuliere den Text sachlich und freundlich um.\"",
+                            placeholder: L("z.B. \"Formuliere den Text sachlich und freundlich um.\""),
                             height: 110
                         )
                         if dampfPromptIsCustom {
@@ -1011,6 +1076,7 @@ struct CustomizeSettingsView: View {
             // MARK: Blitztext :)
             SettingsSection(title: appState.displayName(for: .emojiText)) {
                 ModeSummary(appState: appState, type: .emojiText)
+                PressReturnAfterInsertToggle(appState: appState, type: .emojiText)
 
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Emoji-Dichte")
@@ -1032,7 +1098,7 @@ struct CustomizeSettingsView: View {
 
             if pane == .dictionary {
             // MARK: Eigennamen
-            SettingsSection(title: "Eigennamen") {
+            SettingsSection(title: L("Eigennamen")) {
 
                 Text("Namen und Fachbegriffe, die DoMa Talk genau so schreiben soll. KI-Modi \u{00FC}bernehmen sie unver\u{00E4}ndert.")
                     .font(.ui(12))
@@ -1096,59 +1162,30 @@ struct CustomizeSettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            SettingsSection(title: "Ersetzungen") {
-                Text("F\u{00FC}r Begriffe, die anders klingen, als sie geschrieben werden. Zum Beispiel wird aus \u{201E}n acht n\u{201C} immer \u{201E}n8n\u{201C}.")
+            ReplacementsSection(appState: appState)
+
+            SettingsSection(title: L("Kopieren und Einf\u{00FC}gen")) {
+                Text("Nimmt das ganze W\u{00F6}rterbuch als Text mit, zum Beispiel auf das iPhone. Eine Zeile pro Eintrag, Ersetzungen als \u{201E}gesprochen -> geschrieben\u{201C}. Beim Einf\u{00FC}gen kommt nur Neues dazu, nichts wird ersetzt oder gel\u{00F6}scht.")
                     .font(.ui(12))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
 
-                ForEach(appState.textImprovementSettings.replacements) { rule in
-                    HStack(spacing: 6) {
-                        Text(rule.spoken)
-                            .foregroundStyle(.secondary)
-                        Image(systemName: "arrow.right")
-                            .font(.ui(8, .semibold))
-                            .foregroundStyle(.tertiary)
-                        Text(rule.written)
-                            .fontWeight(.semibold)
-                        Spacer()
-                        Button {
-                            withAnimation(.easeOut(duration: 0.15)) {
-                                appState.textImprovementSettings.replacements.removeAll { $0.id == rule.id }
-                            }
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.ui(7, .bold))
-                                .foregroundStyle(.tertiary)
-                        }
-                        .buttonStyle(SubtleButtonStyle())
-                        .help("Ersetzung entfernen")
-                    }
-                    .font(.ui(12))
+                HStack(spacing: 8) {
+                    Button("Kopieren") { copyDictionary() }
+                        .disabled(appState.textImprovementSettings.customTerms.isEmpty && appState.textImprovementSettings.replacements.isEmpty)
+                    Button("Einf\u{00FC}gen") { pasteDictionary() }
                 }
+                .font(.ui(12))
 
-                HStack(spacing: 6) {
-                    TextField("Gesprochen", text: $newSpoken)
-                        .textFieldStyle(.roundedBorder)
+                if let transferStatus {
+                    Text(transferStatus)
                         .font(.ui(12))
-                    Image(systemName: "arrow.right")
-                        .font(.ui(9))
-                        .foregroundStyle(.tertiary)
-                    TextField("Geschrieben", text: $newWritten)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.ui(12))
-                        .onSubmit { addReplacement() }
-                    Button { addReplacement() } label: {
-                        Image(systemName: "plus.circle.fill")
-                            .font(.ui(16))
-                            .foregroundStyle(BlitztextTheme.accent)
-                    }
-                    .buttonStyle(SubtleButtonStyle())
-                    .disabled(!canAddReplacement)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
 
-            SettingsSection(title: "F\u{00FC}llw\u{00F6}rter") {
+            SettingsSection(title: L("F\u{00FC}llw\u{00F6}rter")) {
                 Toggle("\u{201E}\u{00C4}h\u{201C} und \u{201E}\u{00E4}hm\u{201C} entfernen", isOn: $appState.appSettings.removeFillerWordsEnabled)
                     .toggleStyle(.trailingSwitch)
                     .font(.ui(11.5))
@@ -1162,24 +1199,6 @@ struct CustomizeSettingsView: View {
         appState.dampfAblassenSettings.systemPrompt != ModePrompts.dampfAblassenDefault
     }
 
-    private var canAddReplacement: Bool {
-        !newSpoken.trimmingCharacters(in: .whitespaces).isEmpty && !newWritten.trimmingCharacters(in: .whitespaces).isEmpty
-    }
-
-    private func addReplacement() {
-        guard canAddReplacement else { return }
-        let rule = TermReplacement(
-            spoken: newSpoken.trimmingCharacters(in: .whitespaces),
-            written: newWritten.trimmingCharacters(in: .whitespaces)
-        )
-        withAnimation(.easeOut(duration: 0.15)) {
-            appState.textImprovementSettings.replacements.removeAll { $0.id == rule.id }
-            appState.textImprovementSettings.replacements.append(rule)
-        }
-        newSpoken = ""
-        newWritten = ""
-    }
-
     private func addTerm() {
         let trimmed = newTerm.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty, !appState.textImprovementSettings.customTerms.contains(trimmed) else { return }
@@ -1188,9 +1207,57 @@ struct CustomizeSettingsView: View {
         }
         newTerm = ""
     }
+
+    /// All terms, then all replacements, as text on the clipboard.
+    private func copyDictionary() {
+        let text = DictionaryTransfer.format(
+            terms: appState.textImprovementSettings.customTerms,
+            replacements: appState.textImprovementSettings.replacements
+        )
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        transferStatus = DictionaryTransfer.copyMessage(terms: appState.textImprovementSettings.customTerms, replacements: appState.textImprovementSettings.replacements)
+    }
+
+    /// Merges the clipboard text into the dictionary. One assignment, so it is saved like
+    /// any other change.
+    private func pasteDictionary() {
+        let text = NSPasteboard.general.string(forType: .string) ?? ""
+        var settings = appState.textImprovementSettings
+        let result = DictionaryTransfer.merge(
+            DictionaryTransfer.parse(text),
+            terms: &settings.customTerms,
+            replacements: &settings.replacements
+        )
+        withAnimation(.easeOut(duration: 0.15)) {
+            appState.textImprovementSettings = settings
+        }
+        transferStatus = result.message
+    }
 }
 
 // MARK: - Mode settings helpers
+
+struct PressReturnAfterInsertToggle: View {
+    @Bindable var appState: AppState
+    let type: WorkflowType
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle("Nach dem Einfügen Enter drücken", isOn: Binding(
+                get: { appState.appSettings.pressesReturn(for: type) },
+                set: { appState.appSettings.setPressesReturn($0, for: type) }
+            ))
+            .toggleStyle(.trailingSwitch)
+            .font(.ui(11.5))
+
+            Text("Enter sendet in vielen Apps die Eingabe ab, etwa im Chat oder in der Suche.")
+                .font(.ui(12))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
 
 /// What a mode does and which shortcut starts it, at the top of its settings.
 private struct ModeSummary: View {
@@ -1234,6 +1301,156 @@ struct PromptEditor: View {
                         .allowsHitTesting(false)
                 }
             }
+    }
+}
+
+/// "Ersetzungen" in the dictionary: the rules, and one form to add a rule or edit one in place.
+/// The written side may span several lines (a signature), so Return makes a line break and
+/// Cmd+Return saves.
+struct ReplacementsSection: View {
+    @Bindable var appState: AppState
+    @State private var spoken = ""
+    @State private var written = ""
+    /// The id of the rule in the form, nil while adding a new one.
+    @State private var editingID: String?
+    @FocusState private var focus: Field?
+
+    private enum Field { case spoken, written }
+
+    #if DEBUG
+    /// Rule the snapshot renderer shows in the form; nil in normal use.
+    static var debugEditingID: String?
+    #endif
+
+    private var rules: [TermReplacement] { appState.textImprovementSettings.replacements }
+
+    private var draft: TermReplacement { TermReplacement.cleaned(spoken: spoken, written: written) }
+
+    private var canSave: Bool { !draft.spoken.isEmpty && !draft.written.isEmpty }
+
+    var body: some View {
+        SettingsSection(title: L("Ersetzungen")) {
+            Text("F\u{00FC}r Begriffe, die anders klingen, als sie geschrieben werden. Zum Beispiel wird aus \u{201E}n acht n\u{201C} immer \u{201E}n8n\u{201C}. Geschrieben darf auch mehrere Zeilen haben, etwa f\u{00FC}r einen Gru\u{00DF} mit Namen.")
+                .font(.ui(12))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            ForEach(rules) { rule in
+                row(rule)
+            }
+
+            form
+
+            Text("Kurze K\u{00FC}rzel wie \u{201E}gs\u{201C} erkennt die Spracherkennung schlecht. Nimm lieber ein echtes Wort, etwa \u{201E}Gru\u{00DF}formel\u{201C}.")
+                .font(.ui(11))
+                .foregroundStyle(.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .onAppear {
+            #if DEBUG
+            if let id = Self.debugEditingID, let rule = rules.first(where: { $0.id == id }) { startEditing(rule) }
+            #endif
+        }
+    }
+
+    private func row(_ rule: TermReplacement) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(rule.spoken)
+                .foregroundStyle(.secondary)
+            Image(systemName: "arrow.right")
+                .font(.ui(8, .semibold))
+                .foregroundStyle(.tertiary)
+            Text(rule.written)
+                .fontWeight(.semibold)
+                .lineLimit(6)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 6)
+            Button { startEditing(rule) } label: {
+                Image(systemName: "pencil")
+                    .font(.ui(9, .semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .buttonStyle(SubtleButtonStyle())
+            .help("Ersetzung bearbeiten")
+            Button { remove(rule) } label: {
+                Image(systemName: "xmark")
+                    .font(.ui(7, .bold))
+                    .foregroundStyle(.tertiary)
+            }
+            .buttonStyle(SubtleButtonStyle())
+            .help("Ersetzung entfernen")
+        }
+        .font(.ui(12))
+        .padding(.vertical, 3)
+        .padding(.horizontal, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 6)
+                .fill(editingID == rule.id ? BlitztextTheme.accent.opacity(0.10) : Color.clear)
+        )
+        .contentShape(Rectangle())
+        .onTapGesture { startEditing(rule) }
+        .padding(.horizontal, -6)
+    }
+
+    private var form: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if editingID != nil {
+                Text("Ersetzung bearbeiten")
+                    .font(.ui(11, .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            TextField("Gesprochen", text: $spoken)
+                .textFieldStyle(.roundedBorder)
+                .font(.ui(12))
+                .focused($focus, equals: .spoken)
+                .onSubmit { focus = .written }
+            PromptEditor(text: $written, placeholder: L("Geschrieben"), height: 44)
+                .focused($focus, equals: .written)
+            HStack(spacing: 8) {
+                Text("Return macht eine neue Zeile, \u{2318}Return sichert.")
+                    .font(.ui(11))
+                    .foregroundStyle(.tertiary)
+                Spacer()
+                if editingID != nil {
+                    Button("Abbrechen") { resetForm() }
+                        .keyboardShortcut(.cancelAction)
+                }
+                Button(editingID == nil ? "Hinzuf\u{00FC}gen" : "Sichern") { save() }
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .disabled(!canSave)
+            }
+            .font(.ui(12))
+        }
+    }
+
+    private func startEditing(_ rule: TermReplacement) {
+        editingID = rule.id
+        spoken = rule.spoken
+        written = rule.written
+        focus = .written
+    }
+
+    private func save() {
+        guard canSave else { return }
+        let rules = TermReplacement.saving(draft, replacing: editingID, in: rules)
+        withAnimation(.easeOut(duration: 0.15)) {
+            appState.textImprovementSettings.replacements = rules
+        }
+        resetForm()
+        focus = .spoken
+    }
+
+    private func remove(_ rule: TermReplacement) {
+        if editingID == rule.id { resetForm() }
+        withAnimation(.easeOut(duration: 0.15)) {
+            appState.textImprovementSettings.replacements.removeAll { $0.id == rule.id }
+        }
+    }
+
+    private func resetForm() {
+        editingID = nil
+        spoken = ""
+        written = ""
     }
 }
 
@@ -1298,22 +1515,22 @@ struct HotkeyRecorderButton: View {
 
     private var buttonTitle: String {
         if isRecording {
-            if fnHint { return "fn geht nicht" }
-            return needsModifierHint ? "+ \u{2303}\u{2325}\u{2318}" : "Dr\u{00FC}cken ..."
+            if fnHint { return L("fn geht nicht") }
+            return needsModifierHint ? "+ \u{2303}\u{2325}\u{2318}" : L("Dr\u{00FC}cken ...")
         }
         if let combo {
             return combo.displayLabel.replacingOccurrences(of: " + ", with: "")
         }
-        return "Eigenes"
+        return L("Eigenes")
     }
 
     private var helpText: String {
         if registrationFailed {
-            return "Dieses K\u{00FC}rzel ist bereits von macOS oder einer anderen App belegt."
+            return L("Dieses K\u{00FC}rzel ist bereits von macOS oder einer anderen App belegt.")
         }
         return isRecording
-            ? "Tastenkombination mit \u{2303}, \u{2325} oder \u{2318} dr\u{00FC}cken (fn geht nicht), Escape bricht ab."
-            : "Eigenes Tastenk\u{00FC}rzel festlegen"
+            ? L("Tastenkombination mit \u{2303}, \u{2325} oder \u{2318} dr\u{00FC}cken (fn geht nicht), Escape bricht ab.")
+            : L("Eigenes Tastenk\u{00FC}rzel festlegen")
     }
 
     private func startRecording() {
@@ -1416,8 +1633,10 @@ struct FlowLayout: Layout {
 
 /// Which microphone Blitztext records with; "macOS-Standard" follows the system setting.
 struct MicrophonePickerRow: View {
-    @State private var selection = MicrophoneSelection.preferredUID
+    @State private var selection = MicrophoneSelection.chosenDevice()?.id ?? MicrophoneSelection.preferredUID
     @State private var devices = MicrophoneSelection.inputDevices()
+    @State private var status = MicrophoneSelection.status
+    @State private var observer: MicrophoneSelection.Observer?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -1427,7 +1646,8 @@ struct MicrophonePickerRow: View {
                 Picker("", selection: $selection) {
                     Text("macOS-Standard").tag("")
                     if !selection.isEmpty && !devices.contains(where: { $0.id == selection }) {
-                        Text("Nicht verbunden").tag(selection)
+                        Text("\(MicrophoneSelection.displayName(preferredUID: selection, storedName: MicrophoneSelection.preferredName)) (nicht verbunden)")
+                            .tag(selection)
                     }
                     ForEach(devices) { device in
                         Text(device.name).tag(device.id)
@@ -1437,23 +1657,64 @@ struct MicrophonePickerRow: View {
                 .controlSize(.small)
                 .fixedSize()
                 Button {
-                    devices = MicrophoneSelection.inputDevices()
+                    refresh()
                 } label: {
                     Image(systemName: "arrow.clockwise")
                 }
                 .buttonStyle(.borderless)
                 .help("Mikrofone neu suchen")
             }
-            // Public issue #55: the switch is system-wide until dictation records on the device
-            // itself; say so, since a call using the default follows it.
-            Text("Gilt f\u{00FC}r Diktate. W\u{00E4}hrend der Aufnahme stellt DoMa Talk es auch in macOS ein, danach wieder zur\u{00FC}ck. Apps, die gerade mit dem macOS-Standard aufnehmen, etwa ein Call, wechseln so lange mit. Meetings bleiben beim macOS-Standard, damit ein laufender Call sein Mikrofon beh\u{00E4}lt.")
+            // Public issue #55: dictation records from the device itself, the macOS input stays.
+            Text("Gilt f\u{00FC}r Diktate. DoMa Talk nimmt direkt von diesem Mikrofon auf, die Einstellung in macOS bleibt, wie sie ist. Ist es nicht verbunden oder schlie\u{00DF}t du danach ein neues Mikrofon an, das macOS als Eingang nimmt, nimmt DoMa Talk den macOS-Standard. Meetings nehmen immer mit dem macOS-Standard auf.")
                 .font(.ui(12))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            switch status {
+            case .asChosen:
+                EmptyView()
+            case .chosenMissing(let name, let defaultName):
+                Text(defaultName.map { "\u{201E}\(name)\u{201C} ist nicht verbunden. Diktate nehmen gerade mit dem macOS-Standard \u{201E}\($0)\u{201C} auf." }
+                     ?? "\u{201E}\(name)\u{201C} ist nicht verbunden.")
+                    .font(.ui(12))
+                    .fixedSize(horizontal: false, vertical: true)
+            case .newerDefault(let name):
+                HStack(alignment: .firstTextBaseline) {
+                    Text("Diktate nehmen gerade mit \u{201E}\(name)\u{201C} auf, das du nach der Wahl angeschlossen hast.")
+                        .font(.ui(12))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    if let chosen = devices.first(where: { $0.id == selection }) {
+                        Button("Bei \u{201E}\(chosen.name)\u{201C} bleiben") {
+                            MicrophoneSelection.choose(selection)
+                            refresh()
+                        }
+                        .controlSize(.small)
+                    }
+                }
+            }
         }
         .onChange(of: selection) { _, newValue in
-            MicrophoneSelection.preferredUID = newValue
+            // Following the chosen microphone to another USB port is no new choice.
+            guard newValue != MicrophoneSelection.preferredUID else { return }
+            MicrophoneSelection.choose(newValue)
+            refresh()
         }
-        .onAppear { devices = MicrophoneSelection.inputDevices() }
+        .onAppear {
+            refresh()
+            observer = MicrophoneSelection.Observer { refresh() }
+        }
+        .onDisappear { observer = nil }
+        // The settings window is only hidden when closed, so reopening it fires no onAppear;
+        // a choice or port change made meanwhile shows up here.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            refresh()
+        }
+    }
+
+    private func refresh() {
+        devices = MicrophoneSelection.inputDevices()
+        status = MicrophoneSelection.status
+        let current = MicrophoneSelection.preferredUID
+        if selection != current { selection = current }
     }
 }

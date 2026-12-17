@@ -100,8 +100,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             return
         }
         #endif
-        // A dictation interrupted by a crash left the chosen microphone as the macOS input.
-        MicrophoneSelection.restore()
+        // Builds up to 1.18 made the chosen microphone the macOS input while dictating; a
+        // crash then left it switched. This build records from it directly and never switches.
+        MicrophoneSelection.undoSwitchLeftByEarlierBuild()
+        // A choice from before 1.21 gets the inputs connected now as its baseline: only
+        // microphones plugged in from now on take over from it.
+        MicrophoneSelection.noteInputsIfUnknown()
+        // The 2B download of a 1.20 preview (about 4.3 GB); never in the tool runs above.
+        Task.detached(priority: .utility) { CohereTranscriber.removeWithdrawnDownloads() }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
 
         if let button = statusItem.button {
@@ -115,7 +121,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         popover.behavior = .transient
         popover.delegate = self
         popover.contentViewController = GlassPopoverHostingController(
-            rootView: MenuBarView(appState: appState),
+            rootView: MenuBarView(appState: appState).uiLanguage(),
             width: MenuBarView.width
         )
 
@@ -125,9 +131,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         appState.hotkeyService.onHotkeyEvent = { [weak self] event in
             self?.handleHotkeyEvent(event)
         }
-        appState.hotkeyService.isWorkflowRunning = { [weak self] in
-            guard let active = self?.appState.activeWorkflow, case .running = active.phase else { return false }
-            return true
+        appState.hotkeyService.handlesEscapeInOwnApp = { [weak self] in
+            self?.appState.handlesEscapeInPopover == true
         }
         appState.onMenuBarStatusChange = { [weak self] status in
             self?.menuBarStatusController.update(to: status)
@@ -182,8 +187,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         )
         NotificationCenter.default.addObserver(
             self,
+            selector: #selector(screenParametersChanged),
+            name: NSApplication.didChangeScreenParametersNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
             selector: #selector(chooseAudioFile),
             name: .chooseAudioFile,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(chooseMeetingAudioFile),
+            name: .chooseMeetingAudioFile,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(saveMeetingMarkdown(_:)),
+            name: .saveMeetingMarkdown,
             object: nil
         )
 
@@ -206,10 +229,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         // A meeting being recorded stays readable and can be evaluated after the next launch.
         appState.meeting.finishBeforeQuit()
         appState.restoreAudioOutput()
-        // A dictation recording right now gives the chosen microphone back too, instead of
-        // leaving it as the macOS input until Blitztext starts again.
-        MicrophoneSelection.restore()
         // Quitting right after a dictation still gives the previous clipboard back.
+        appState.cancelPendingReturn()
         ClipboardPasteService.shared.settleNow()
     }
 
@@ -229,9 +250,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         NSApp.activate(ignoringOtherApps: true)
 
         let panel = NSOpenPanel()
-        panel.title = "Audiodatei transkribieren"
-        panel.message = "Sprachmemo, WhatsApp-Sprachnachricht oder andere Audiodatei w\u{00E4}hlen"
-        panel.prompt = "Transkribieren"
+        panel.title = L("Audiodatei transkribieren")
+        panel.message = L("Sprachmemo, WhatsApp-Sprachnachricht oder andere Audiodatei w\u{00E4}hlen")
+        panel.prompt = L("Transkribieren")
         panel.allowedContentTypes = [.audio]
         panel.allowsMultipleSelection = false
         panel.directoryURL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
@@ -253,12 +274,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
                 backing: .buffered,
                 defer: false
             )
-            window.title = "DoMa Talk Einstellungen"
+            window.title = L("DoMa Talk Einstellungen")
             window.isReleasedWhenClosed = false
-            window.contentView = NSHostingView(rootView: SettingsContentView(appState: appState))
+            window.contentView = NSHostingView(rootView: SettingsContentView(appState: appState).uiLanguage())
             window.setContentSize(SettingsContentView.windowSize)
             window.center()
             settingsWindow = window
+            // The language picker sits in this window: the title switches with it.
+            NotificationCenter.default.addObserver(forName: UIText.didChange, object: nil, queue: .main) { [weak window] _ in
+                window?.title = L("DoMa Talk Einstellungen")
+            }
         }
         NSApp.activate(ignoringOtherApps: true)
         settingsWindow?.makeKeyAndOrderFront(nil)
@@ -272,12 +297,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         appState.isPopoverShown = false
 
         if setupWindow == nil {
-            let hosting = NSHostingController(rootView: SetupAssistantWindow(appState: appState))
+            let hosting = NSHostingController(rootView: SetupAssistantWindow(appState: appState).uiLanguage())
             // The window takes the assistant's height and follows it, e.g. when the download
             // progress appears.
             hosting.sizingOptions = [.minSize, .intrinsicContentSize, .maxSize, .preferredContentSize]
             let window = NSWindow(contentViewController: hosting)
-            window.title = "DoMa Talk einrichten"
+            window.title = L("DoMa Talk einrichten")
             window.styleMask = [.titled, .closable, .miniaturizable]
             window.isReleasedWhenClosed = false
             window.delegate = self
@@ -308,6 +333,79 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         }
     }
 
+    /// A recording with several people, evaluated as a meeting. Like `chooseAudioFile`; after
+    /// "Auswerten" the popover opens on the evaluation, after a cancel where it was.
+    @objc private func chooseMeetingAudioFile() {
+        // The buttons are disabled while a meeting runs; should a click still get here, it
+        // shows that meeting instead of a panel whose file would be ignored.
+        guard appState.meeting.canEvaluateFile else {
+            appState.meetingEntry = .start
+            appState.page = .meeting
+            showPopover()
+            return
+        }
+        // Closing the popover shows the main page next time (`popoverDidClose`).
+        let origin = appState.page
+        popover.performClose(nil)
+        appState.isPopoverShown = false
+        NSApp.activate(ignoringOtherApps: true)
+
+        let panel = NSOpenPanel()
+        panel.title = L("Aufnahme als Meeting auswerten")
+        panel.message = L("Aufnahme mit mehreren Personen w\u{00E4}hlen, zum Beispiel ein Interview")
+        panel.prompt = L("Auswerten")
+        panel.allowedContentTypes = [.audio]
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+        panel.canChooseDirectories = false
+        if panel.runModal() == .OK, let url = panel.url {
+            appState.meeting.evaluate(fileAt: url)
+            // Like the meeting pill (`AppState.openMeeting`): the running evaluation, not the list.
+            appState.meetingEntry = .start
+            appState.page = .meeting
+        } else {
+            appState.page = origin
+        }
+        showPopover()
+    }
+
+    /// The meeting result as a Markdown file. As with an audio file, the transient popover would
+    /// close under the panel anyway; it opens again on the meeting page afterwards, since
+    /// closing it showed the main page.
+    @objc private func saveMeetingMarkdown(_ notification: Notification) {
+        guard let markdown = notification.userInfo?["markdown"] as? String,
+              let fileName = notification.userInfo?["fileName"] as? String,
+              let meetingID = notification.userInfo?["meetingID"] as? UUID else { return }
+        popover.performClose(nil)
+        appState.isPopoverShown = false
+        NSApp.activate(ignoringOtherApps: true)
+
+        let panel = NSSavePanel()
+        panel.title = L("Meeting als Markdown sichern")
+        panel.prompt = L("Sichern")
+        // The saved file is plain text, unlike the sealed meeting store.
+        panel.message = notification.userInfo?["notice"] as? String ?? L("Die Datei ist nicht verschl\u{00FC}sselt.")
+        panel.nameFieldStringValue = fileName
+        // No start folder: the panel opens where the last file went, e.g. a notes vault.
+        panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
+        panel.canCreateDirectories = true
+        defer {
+            appState.page = .meeting
+            showPopover()
+        }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        do {
+            try markdown.write(to: url, atomically: true, encoding: .utf8)
+            appState.meeting.savedMarkdownID = meetingID
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = L("Die Datei lie\u{00DF} sich nicht sichern.")
+            alert.informativeText = error.localizedDescription
+            alert.runModal()
+        }
+    }
+
     private func transcribeAudioFile(_ url: URL) {
         appState.audioFile.transcribe(url, appState: appState)
         appState.page = .audioFile
@@ -327,8 +425,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         showPopover()
     }
 
+    private var isClosingPopoverForPaste = false
+
     @objc private func handleDismissPopover() {
         appState.isPopoverShown = false
+        guard popover.isShown else { return }
+        isClosingPopoverForPaste = appState.allowsReturnForActiveWorkflow
         popover.performClose(nil)
     }
 
@@ -353,7 +455,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
                 )
             }
             shortcutModes[shortcut] = mode
-            handleHotkeyDown(mode)
+            handleHotkeyDown(mode, shortcut: shortcut)
         case .up(let shortcut):
             handleHotkeyUp(shortcutModes[shortcut] ?? shortcut)
         case .escape:
@@ -366,12 +468,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             case .cancel:
                 appState.resetCurrentWorkflow()
             case .start, .ignore:
-                break
+                appState.cancelPendingReturn()
             }
         }
     }
 
-    private func handleHotkeyDown(_ type: WorkflowType) {
+    private func handleHotkeyDown(_ type: WorkflowType, shortcut: WorkflowType) {
         // While a dictation runs, a shortcut never starts another one: in toggle mode it
         // finishes the recording, in hold mode the running dictation finishes first. Do this
         // before checking the requested mode: it may not be configured.
@@ -406,16 +508,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         switch mode {
         case .hold:
             // Hold mode: start recording on key down
-            appState.startWorkflow(type, source: .hotkeyBackground)
+            appState.startWorkflow(type, source: .hotkeyBackground, shortcut: shortcut)
 
         case .toggle:
             if appState.appSettings.showsRecordingIndicator {
                 // The pill shows the recording, so the menu stays closed and the text goes
                 // back to the app in use. Pressing again, Escape or a click on the pill stops.
-                appState.startWorkflow(type, source: .hotkeyBackground)
+                appState.startWorkflow(type, source: .hotkeyBackground, shortcut: shortcut)
             } else {
                 appState.prepareForPopoverPresentation()
-                appState.startWorkflow(type, source: .manual)
+                appState.startWorkflow(type, source: .manual, shortcut: shortcut)
                 showPopover()
             }
         }
@@ -450,6 +552,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
 
     private func showPopover() {
         guard let button = statusItem.button else { return }
+        updatePopoverHeightLimit()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         appState.isPopoverShown = true
         // A crash may have left a recording; old ones go after 24 hours.
@@ -464,9 +567,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         }
     }
 
+    /// The room below the menu bar icon on its screen. A popover taller than that does not
+    /// fit under the icon; macOS then moves it to the side and cuts off its top.
+    private func updatePopoverHeightLimit() {
+        guard let window = statusItem.button?.window, let screen = window.screen else { return }
+        appState.popoverHeightLimit = PopoverHeightLimit.below(window.frame, visibleFrame: screen.visibleFrame)
+    }
+
+    @objc private func screenParametersChanged() {
+        guard popover.isShown else { return }
+        updatePopoverHeightLimit()
+    }
+
     nonisolated func popoverDidClose(_ notification: Notification) {
         Task { @MainActor in
             appState.isPopoverShown = false
+            if isClosingPopoverForPaste {
+                isClosingPopoverForPaste = false
+                appState.page = .main
+                return
+            }
             switch appState.currentPhase {
             case .done, .error:
                 appState.resetCurrentWorkflow()
@@ -486,6 +606,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
 /// Runs the meeting evaluation on an audio file and prints the result, without microphone,
 /// keychain or stored meetings: `-BlitztextMeetingCheck /path/to/file.m4a`. Uses the installed
 /// Parakeet model and downloads the speaker models if they are missing.
+/// `-BlitztextMeetingMarks /path/marks.txt` adds speaker marks, one per line as "12.5 Anna" or
+/// "1:02:03 Anna", and prints which speaker each one went to. `-BlitztextMeetingTurnsOut
+/// /path/turns.json` writes the detected turns for tuning `SpeakerMarks.Window` offline
+/// (`scripts/speaker-marks`).
 @MainActor
 enum MacMeetingCheck {
     static var file: URL? {
@@ -495,7 +619,9 @@ enum MacMeetingCheck {
     static func run(_ file: URL) async {
         let store = MeetingStore(persistent: false)
         // Only the on-device model, so no API key is read from the keychain.
+        // `-BlitztextMeetingSummary NO` skips it, e.g. when only the speakers matter.
         let summarizes = TextRewriter.isLocalAvailable
+            && (UserDefaults.standard.object(forKey: "BlitztextMeetingSummary") == nil || UserDefaults.standard.bool(forKey: "BlitztextMeetingSummary"))
         let controller = MeetingController(store: store) {
             MeetingController.Settings(
                 language: "de",
@@ -527,7 +653,21 @@ enum MacMeetingCheck {
                 try FileManager.default.copyItem(at: URL(fileURLWithPath: system), to: record.systemAudioURL)
                 systemAudioURL = record.systemAudioURL
             }
-            store.upsert(record)
+            var marked = record
+            if let path = UserDefaults.standard.string(forKey: "BlitztextMeetingMarks") {
+                marked.speakerMarks = try marks(in: URL(fileURLWithPath: path))
+                print("Markierungen: \(marked.speakerMarks?.count ?? 0)")
+            }
+            controller.onSpeakerTurns = { turns, unnamed in
+                report(marks: marked.speakerMarks ?? [], turns: turns, unnamed: unnamed)
+                if let path = UserDefaults.standard.string(forKey: "BlitztextMeetingTurnsOut") {
+                    let json = turns.map { ["speaker": Double($0.speaker), "start": $0.start, "end": $0.end] }
+                    if let data = try? JSONSerialization.data(withJSONObject: ["unnamed": Array(unnamed), "turns": json]) {
+                        try? data.write(to: URL(fileURLWithPath: path))
+                    }
+                }
+            }
+            store.upsert(marked)
             print("Audio: \(Int(wav.duration)) s, summary on device: \(summarizes)")
 
             let started = Date()
@@ -544,7 +684,7 @@ enum MacMeetingCheck {
                     print("[\(elapsed)] fertig")
                     guard let result = store.meeting(id: id) else { return }
                     if let notice = controller.notice { print("Hinweis: \(notice)") }
-                    print("\nPersonen: \(result.speakers.count)\n\n" + result.transcriptText)
+                    print("\nPersonen: \(result.speakers.count), Namen: \(result.speakerNames.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ", "))\n\n" + result.transcriptText)
                     print("\n--- Zusammenfassung ---\n" + (result.summary ?? result.summaryNote ?? "keine"))
                     return
                 case .failed(let message, _):
@@ -557,6 +697,29 @@ enum MacMeetingCheck {
         } catch {
             print("FEHLER: \(error.localizedDescription)")
         }
+    }
+
+    /// "12.5 Anna", "2:03 Ben" or "1:02:03 Anna" per line; empty lines and "#" comments skipped.
+    static func marks(in file: URL) throws -> [SpeakerMark] {
+        try String(contentsOf: file, encoding: .utf8).split(whereSeparator: \.isNewline).compactMap { line in
+            let parts = line.trimmingCharacters(in: .whitespaces).split(separator: " ", maxSplits: 1)
+            guard parts.count == 2, !parts[0].hasPrefix("#") else { return nil }
+            let seconds = parts[0].split(separator: ":").reduce(0.0) { $0 * 60 + (Double($1) ?? .nan) }
+            guard seconds.isFinite else { return nil }
+            return SpeakerMark(time: seconds, name: String(parts[1]))
+        }
+    }
+
+    private static func report(marks: [SpeakerMark], turns: [SpeakerTurn], unnamed: Set<Int>) {
+        guard !marks.isEmpty else { return }
+        print("Erkannte Stimmen: \(Set(turns.map(\.speaker)).subtracting(unnamed).count), Abschnitte: \(turns.count)")
+        for mark in marks.sorted(by: { $0.time < $1.time }) {
+            let speaker = SpeakerMarks.speaker(at: mark.time, in: turns)
+            let target = speaker.map { unnamed.contains($0) ? "\($0) (ignoriert)" : "\($0)" } ?? "keine Sprache"
+            print("  \(MeetingView.clock(mark.time)) \(mark.name) -> \(target)")
+        }
+        let names = SpeakerMarks.names(marks: marks, turns: turns, ignoring: unnamed)
+        print("Namen: " + names.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ", "))
     }
 }
 
@@ -1105,6 +1268,8 @@ enum MacSnapshots {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         // As on a set-up Mac: the unsigned snapshot binary has no Accessibility grant.
         appState.accessibilityPermissionGranted = true
+        // The default model, whatever the installed app has chosen (tool runs never save).
+        appState.appSettings.selectedLocalTranscriptionModelName = ParakeetTranscriber.modelName
         // A dictation whose transcription failed, as the menu offers it again.
         appState.unfinishedRecordings = [UnfinishedRecordings.Item(
             url: FileManager.default.temporaryDirectory.appendingPathComponent("snapshot.sealed"),
@@ -1118,6 +1283,13 @@ enum MacSnapshots {
             keyLabel: "K"
         )
         CustomModesSection.debugExpandedID = sampleCustomModes[0].id
+        // A small dictionary with a signature over two lines, open in the form for editing.
+        appState.textImprovementSettings.customTerms = ["Blackboat", "Parakeet", "HubSpot"]
+        appState.textImprovementSettings.replacements = [
+            TermReplacement(spoken: "n acht n", written: "n8n"),
+            TermReplacement(spoken: "Gru\u{00DF}formel", written: "Gute Gr\u{00FC}\u{00DF}e\nAnna"),
+        ]
+        ReplacementsSection.debugEditingID = "gru\u{00DF}formel"
         for (mode, name) in [("light", NSAppearance.Name.aqua), ("dark", NSAppearance.Name.darkAqua)] {
             let appearance = NSAppearance(named: name)
             NSApp.appearance = appearance
@@ -1138,11 +1310,18 @@ enum MacSnapshots {
             appState.page = .main
             capture(MenuBarView(appState: appState), appearance: appearance, to: folder.appendingPathComponent("\(mode)-main-crowded.png"))
             appState.unfinishedRecordings = unfinished
+            renderModeCounts(appState: appState, appearance: appearance, mode: mode, to: folder)
+            // The speech model list open, with bars and the star.
+            SpeechModelMenu.debugStartsOpen = true
+            appState.page = .main
+            capture(MenuBarView(appState: appState), appearance: appearance, to: folder.appendingPathComponent("\(mode)-main-models.png"))
+            SpeechModelMenu.debugStartsOpen = false
             // The setup assistant as on a Mac that has nothing set up yet.
             SetupAssistantView.debugShowsFreshMac = true
             appState.page = .onboarding
             capture(MenuBarView(appState: appState), appearance: appearance, to: folder.appendingPathComponent("\(mode)-onboarding-fresh.png"))
             SetupAssistantView.debugShowsFreshMac = false
+            renderPartialGrant(appState: appState, appearance: appearance, mode: mode, to: folder)
             renderMeetingPages(appState: appState, appearance: appearance, mode: mode, to: folder)
             // The settings window, once per area. "Modi" holds the built-in modes, the own
             // modes with one open, and the rules, so it gets more height.
@@ -1191,6 +1370,82 @@ enum MacSnapshots {
         appState.page = .main
     }
 
+    /// The main page with only the built-in modes, with 6 and with 12 modes: the window
+    /// keeps its height.
+    private static func renderModeCounts(appState: AppState, appearance: NSAppearance?, mode: String, to folder: URL) {
+        let saved = appState.appSettings.customModes
+        let unfinished = appState.unfinishedRecordings
+        appState.unfinishedRecordings = []
+        for total in [4, 6, 12] {
+            appState.appSettings.customModes = Array(manySampleModes.prefix(total - WorkflowType.builtInMenuCases.count))
+            appState.page = .main
+            capture(MenuBarView(appState: appState), appearance: appearance, to: folder.appendingPathComponent("\(mode)-main-modes-\(total).png"))
+        }
+        // Someone who mostly writes concepts and summaries: they move onto the main page.
+        appState.previewModeUsage(ModeUsage(counts: [
+            "tapTalk": 40, "textImprover": 25, manySampleModes[0].id: 12, manySampleModes[2].id: 9, "emojiText": 2,
+        ]))
+        capture(MenuBarView(appState: appState), appearance: appearance, to: folder.appendingPathComponent("\(mode)-main-modes-12-used.png"))
+        appState.page = .moreModes
+        capture(MenuBarView(appState: appState), appearance: appearance, to: folder.appendingPathComponent("\(mode)-more-modes-12-used.png"))
+        appState.previewModeUsage(ModeUsage())
+        appState.appSettings.customModes = saved
+        appState.unfinishedRecordings = unfinished
+        appState.page = .main
+    }
+
+    /// Eight own modes for the snapshots with many modes.
+    private static let manySampleModes: [CustomMode] = sampleCustomModes + [
+        ("Kurzfassung", "text.alignleft"), ("Antworten", "arrowshape.turn.up.left.fill"),
+        ("Protokoll", "list.clipboard.fill"), ("LinkedIn", "person.2.fill"),
+        ("Ticket", "ticket.fill"), ("Franz\u{00F6}sisch", "globe.europe.africa.fill"),
+    ].enumerated().map { index, item in
+        CustomMode(
+            id: "custom-snapshot-many-\(index)",
+            name: item.0,
+            icon: item.1,
+            prompt: "Formuliere den Text als \(item.0).",
+            color: CustomModeColor.allCases[index % CustomModeColor.allCases.count].rawValue
+        )
+    }
+
+    /// macOS 27.3 with the protection override granted for chosen apps only: assistant, menu,
+    /// settings and the notice after a paste nothing read. Drawn on any macOS.
+    private static func renderPartialGrant(appState: AppState, appearance: NSAppearance?, mode: String, to folder: URL) {
+        let override = appState.hasProtectionOverride
+        appState.hasProtectionOverride = true
+        appState.accessibilityGrant = .partial
+        appState.partialGrantDismissed = false
+        appState.page = .onboarding
+        capture(MenuBarView(appState: appState), appearance: appearance, to: folder.appendingPathComponent("\(mode)-onboarding-partial.png"))
+        appState.page = .main
+        capture(MenuBarView(appState: appState), appearance: appearance, to: folder.appendingPathComponent("\(mode)-main-partial.png"))
+        appState.settingsPane = .general
+        let settings = SettingsContentView(appState: appState)
+            .frame(width: SettingsContentView.windowSize.width, height: 900, alignment: .top)
+        capture(settings, appearance: appearance, to: folder.appendingPathComponent("\(mode)-settings-general-partial.png"))
+        let status = MenuBarStatus.error(.tapTalk, AccessibilityGrantTexts.notInsertedMessage(appState.accessibilityStatus))
+        let model = RecordingIndicatorModel()
+        model.status = status
+        let size = RecordingPill.panelSize(for: status)
+        let pill = RecordingPill(model: model, appState: appState) {}
+            .frame(width: size.width, height: size.height)
+            .padding(20)
+            .background(BlitztextTheme.page)
+        capture(pill, appearance: appearance, to: folder.appendingPathComponent("\(mode)-pill-not-inserted-partial.png"))
+        // Not granted at all on 27.3: the new setting's name instead of Accessibility.
+        appState.accessibilityPermissionGranted = false
+        appState.accessibilityGrant = .missing
+        appState.hasRequestedAccessibility = true
+        appState.page = .onboarding
+        capture(MenuBarView(appState: appState), appearance: appearance, to: folder.appendingPathComponent("\(mode)-onboarding-override-missing.png"))
+        appState.page = .main
+        capture(MenuBarView(appState: appState), appearance: appearance, to: folder.appendingPathComponent("\(mode)-main-override-missing.png"))
+        appState.hasRequestedAccessibility = false
+        appState.accessibilityPermissionGranted = true
+        appState.hasProtectionOverride = override
+    }
+
     private static func renderMeetingPages(appState: AppState, appearance: NSAppearance?, mode: String, to folder: URL) {
         let meeting = appState.meeting
         if meeting.store.meetings.isEmpty {
@@ -1208,6 +1463,14 @@ enum MacSnapshots {
             appState.meetingEntry = label == "list" ? .archive : .start
             meeting.preview(phase)
             capture(MenuBarView(appState: appState), appearance: appearance, to: folder.appendingPathComponent("\(mode)-meeting-\(label).png"))
+            // The recording with two names marked, the page beyond the popover height.
+            if case .recording = phase {
+                meeting.preview(phase, markedNames: ["Anna", "Ben"], lastMark: SpeakerMark(time: 731, name: "Anna"))
+                let full = MeetingView(appState: appState, height: 760)
+                    .frame(width: MenuBarView.width)
+                    .background(BlitztextTheme.page)
+                capture(full, appearance: appearance, to: folder.appendingPathComponent("\(mode)-meeting-recording-marks.png"))
+            }
             // The whole result, beyond the popover height.
             if case .showing = phase {
                 let full = MeetingView(appState: appState, height: 1100)
@@ -1264,7 +1527,7 @@ enum MacSnapshots {
     )
 
     private static func capture<V: View>(_ view: V, appearance: NSAppearance?, to url: URL) {
-        let hosting = NSHostingView(rootView: view)
+        let hosting = NSHostingView(rootView: view.uiLanguage())
         hosting.appearance = appearance
         let size = hosting.fittingSize
         hosting.frame = NSRect(origin: .zero, size: size)
