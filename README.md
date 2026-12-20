@@ -24,6 +24,8 @@ Was dieser Fork gegenüber dem Original ändert:
 - Neue Versionen des Originals werden nur angezeigt, nie installiert; ein wöchentliches Issue listet, was im Original neu ist
 - „Feedback senden“ öffnet ein Issue in diesem Fork statt einer Mail an Blackboat
 
+Stand: Blitztext 1.21, mit allen Änderungen oben. Die englische Oberfläche aus dem Original gilt auch für die Texte dieses Forks.
+
 Bitte melde Fehler dieses Forks hier, nicht beim Original.
 
 ---

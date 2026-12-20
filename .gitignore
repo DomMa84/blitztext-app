@@ -31,3 +31,6 @@ Secrets.swift
 
 # Tooling
 node_modules/
+
+# Python bytecode from the fork scripts
+__pycache__/

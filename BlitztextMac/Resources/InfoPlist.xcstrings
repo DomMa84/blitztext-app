@@ -1,0 +1,60 @@
+{
+  "sourceLanguage" : "de",
+  "strings" : {
+    "NSMicrophoneUsageDescription" : {
+      "comment" : "Shown by macOS when Blitztext asks for the microphone.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "DoMa Talk benötigt Mikrofon-Zugriff für die Sprach-Transkription."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "DoMa Talk needs the microphone to turn your speech into text."
+          }
+        }
+      }
+    },
+    "NSAudioCaptureUsageDescription" : {
+      "comment" : "Shown by macOS when Blitztext asks to record the Mac's audio for an online meeting.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "DoMa Talk nimmt den Ton eines Online-Meetings auf, damit es auf deinem Mac mitgeschrieben werden kann. Der Ton verlässt den Mac nicht."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "DoMa Talk records the audio of an online meeting so it can be transcribed on your Mac. The audio never leaves your Mac."
+          }
+        }
+      }
+    },
+    "NSRemovableVolumesUsageDescription" : {
+      "comment" : "Shown by macOS when DoMa Talk opens the models folder on an external drive.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "DoMa Talk legt die Sprachmodelle auf dem Laufwerk ab, das du in den Einstellungen unter Modelle als Speicherort gewählt hast."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "DoMa Talk keeps the speech models on the drive you chose as their location under Settings > Models."
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

@@ -2,6 +2,9 @@ import SwiftUI
 import Observation
 import AppKit
 import ApplicationServices
+import OSLog
+
+private let permissionLogger = Logger(subsystem: "app.blitztext.mac", category: "Permission")
 
 /// The two ways into the meeting page: "Starten" on the main page and "Meetings" in its header.
 enum MeetingEntry {
@@ -17,6 +20,8 @@ enum PopoverPage: Equatable {
     case audioFile
     case meeting
     case whatsNew
+    /// The modes the main page leaves out ("Weitere Modi").
+    case moreModes
 }
 
 @Observable
@@ -35,14 +40,13 @@ final class AppState {
     /// What the meeting page shows while no meeting runs: the start or the earlier meetings.
     var meetingEntry: MeetingEntry = .archive
     var isPopoverShown = false
+    /// How tall the menu window may be below the menu bar icon, set before each opening.
+    var popoverHeightLimit: CGFloat = PopoverHeightLimit.onMainScreen
     var menuBarStatus: MenuBarStatus = .idle {
         didSet {
             guard oldValue != menuBarStatus else { return }
             publishMenuBarStatus()
-            switch menuBarStatus {
-            case .recording, .processing: hotkeyService.setDictationActive(true)
-            default: hotkeyService.setDictationActive(false)
-            }
+            updateDictationKeyMonitor()
         }
     }
 
@@ -50,13 +54,40 @@ final class AppState {
     func publishMenuBarStatus() {
         onMenuBarStatusChange?(menuBarStatus == .idle && meeting.isRecording ? .meeting : menuBarStatus)
     }
+    /// `AXIsProcessTrusted()`: gates pasting as before. Never false because of the 27.3 reading.
     var accessibilityPermissionGranted = false
+    /// From 27.3 on also tells a grant for all apps from one for chosen apps only.
+    var accessibilityGrant: AccessibilityGrant = .missing
+    /// "Einfügen klappt bei mir" on a partial reading. Kept while the reading stays partial.
+    var partialGrantDismissed = UserDefaults.standard.bool(forKey: AppState.partialGrantDismissedKey) {
+        didSet {
+            guard oldValue != partialGrantDismissed, !Self.isToolRun else { return }
+            UserDefaults.standard.set(partialGrantDismissed, forKey: Self.partialGrantDismissedKey)
+        }
+    }
+    static let partialGrantDismissedKey = "partialAccessibilityGrantDismissed"
+    /// macOS 27.3 or later. A variable only so snapshots can draw the 27.3 texts.
+    var hasProtectionOverride = AccessibilityPermissionService.hasProtectionOverride
+    @ObservationIgnored private var loggedGrantLine: String?
+    var accessibilityStatus: AccessibilityGrantStatus {
+        AccessibilityGrantStatus(
+            hasProtectionOverride: hasProtectionOverride,
+            // The paste path updates only the trust flag; it wins when the two differ.
+            grant: accessibilityPermissionGranted ? (accessibilityGrant == .missing ? .full : accessibilityGrant) : .missing,
+            partialDismissed: partialGrantDismissed
+        )
+    }
+    /// Assistant, menu and setup completion: trusted, and not a partial grant the user kept.
+    var accessibilityReady: Bool { accessibilityStatus.isReady }
     var microphoneDenied = false
     /// No microphone or a very quiet one, checked when the menu opens.
     var microphoneIssue: MicrophoneCheck.Issue?
     var localModelDownloadProgress: Double?
     var localModelDownloadStatusText: String?
     var localModelDownloadErrorText: String?
+    /// The speech model being removed in Settings > Modelle, and the last removal error.
+    var removingLocalModelName: String?
+    var localModelRemovalErrorText: String?
     var onMenuBarStatusChange: ((MenuBarStatus) -> Void)?
     /// Tells the status item whether to show the "new" dot.
     var onWhatsNewChange: ((Bool) -> Void)?
@@ -64,10 +95,16 @@ final class AppState {
     @ObservationIgnored var onSetupAssistantFinished: (() -> Void)?
     private var whatsNewTask: Task<Void, Never>?
     private var activeLaunchSource: WorkflowLaunchSource = .manual
+    private(set) var allowsReturnForActiveWorkflow = false
+    @ObservationIgnored private lazy var returnAfterPaste = ReturnAfterPaste(
+        keyMonitorIsActive: { [weak self] in self?.hotkeyService.isDictationKeyMonitorActive == true },
+        onPendingChange: { [weak self] in self?.updateDictationKeyMonitor() }
+    )
     private var activePasteTarget: PasteTarget?
     /// The field in focus when the recording ended; text goes there or, if the focus moved on
     /// while the dictation was processed, to the clipboard.
-    private var targetField: Task<FocusedFieldReader.FocusSpot?, Never>?
+    /// With the text around the cursor then, to fit the dictation to (nil without fitting).
+    private var targetField: Task<(spot: FocusedFieldReader.FocusSpot, field: FocusedField?)?, Never>?
     /// The last text an AI mode inserted, with what was said, for "Wortgenau statt KI-Text".
     private(set) var lastInsertion: LastInsertion?
     /// Shown on the main page after "Wortgenau statt KI-Text" could not replace in place.
@@ -176,7 +213,7 @@ final class AppState {
 
     /// Microphone, Accessibility and the selected speech model: what dictation needs.
     var isSetupComplete: Bool {
-        selectedLocalModelIsInstalled && accessibilityPermissionGranted && MicrophonePermission.isAuthorized
+        selectedLocalModelIsInstalled && accessibilityReady && MicrophonePermission.isAuthorized
     }
 
     /// Opened again from the "Einrichtung starten" card: it comes back like on the first
@@ -202,7 +239,18 @@ final class AppState {
         #endif
     }
 
+    /// The UI language (`UIText`), kept in the app's own defaults: settings.json is rewritten
+    /// without unknown keys by older versions.
+    static let uiLanguagePreference = UILanguagePreference(
+        shared: .standard,
+        app: .standard,
+        bundleIdentifier: Bundle.main.bundleIdentifier ?? "app.blitztext.mac"
+    )
+
     init() {
+        UIText.offered = [.german, .english]
+        // Before anything can start a model download: no Hugging Face token of the user's.
+        HuggingFaceAccess.prepare()
         let loadedAppSettings = Self.loadAppSettings()
         self.appSettings = loadedAppSettings
         GermanVariant.current = loadedAppSettings.germanVariant
@@ -212,7 +260,18 @@ final class AppState {
         self.emojiTextSettings = Self.loadEmojiTextSettings()
         self.history = TranscriptHistoryStore(retention: loadedAppSettings.historyRetention, persistent: !Self.isToolRun)
         CustomModeCatalog.modes = loadedAppSettings.customModes
-        if Self.isToolRun { return }
+        if Self.isToolRun {
+            #if DEBUG
+            // Snapshots in another UI language: `-BlitztextUILanguage en`. Nothing is stored.
+            UIText.language = UserDefaults.standard.string(forKey: "BlitztextUILanguage").flatMap(UILanguage.init(rawValue:)) ?? .german
+            #endif
+            return
+        }
+        // Before anything shows or seeds texts. Macs set up before the assistant existed count
+        // as set up, like in `migrateToSetupAssistant`.
+        Self.uiLanguagePreference.applyAtLaunch(
+            isExistingInstall: appSettings.hasSeenOnboarding || (!appSettings.hasMigratedToSetupAssistant && isConfigured)
+        )
         seedCustomModesIfNeeded()
         removeCustomModeOrphans()
         meeting.onPhaseChange = { [unowned self] in self.publishMenuBarStatus() }
@@ -233,11 +292,12 @@ final class AppState {
         NotificationCenter.default.addObserver(forName: UnfinishedRecordings.didChange, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.refreshUnfinishedRecordings() }
         }
-        preferParakeetIfNothingInstalled()
+        retireWhisperSmall()
         replaceWhisperOnIntel()
-        autoSelectFastLocalModelIfNeeded()
+        replaceWithdrawnSpeechModels()
         prewarmLocalTranscriptionIfNeeded()
         upgradeParakeetIfNeeded()
+        upgradeCohereNanoIfNeeded()
     }
 
     // MARK: - Custom Display Names
@@ -266,18 +326,18 @@ final class AppState {
         case .tapTalk, .localTapTalk:
             let modelName = selectedLocalModelName
             return LocalTranscriptionService.isModelInstalled(modelName)
-                ? "Lokal: \(LocalTranscriptionModel.displayName(for: modelName))."
-                : "Spracherkennung noch nicht geladen."
+                ? L("Lokal: \(LocalTranscriptionModel.displayName(for: modelName)).")
+                : L("Spracherkennung noch nicht geladen.")
         case .textImprover, .dampfAblassen, .emojiText:
             guard canRewrite else {
-                return "Braucht Apple Intelligence oder einen API-Key."
+                return L("Braucht Apple Intelligence oder einen API-Key.")
             }
             return type.subtitle
         case .custom(let id):
-            guard let mode = appSettings.customMode(id: id) else { return "Diesen Modus gibt es nicht mehr." }
-            guard mode.hasInstruction else { return "Ohne Anweisung: wortgenau." }
+            guard let mode = appSettings.customMode(id: id) else { return L("Diesen Modus gibt es nicht mehr.") }
+            guard mode.hasInstruction else { return L("Ohne Anweisung: wortgenau.") }
             guard canRewrite else {
-                return "Braucht Apple Intelligence oder einen API-Key."
+                return L("Braucht Apple Intelligence oder einen API-Key.")
             }
             return type.subtitle
         }
@@ -288,6 +348,29 @@ final class AppState {
     /// Built-in modes followed by the user's own modes, for the menu, shortcuts and pickers.
     var menuModes: [WorkflowType] {
         WorkflowType.builtInMenuCases + appSettings.customModes.map { .custom($0.id) }
+    }
+
+    /// How often each mode ran on this Mac (`ModeUsage`).
+    @ObservationIgnored private var modeUsage = AppState.isToolRun ? ModeUsage() : ModeUsage.load()
+    /// The counts as of the last opening of the menu: rows never move while it is open.
+    var menuModeUsage = ModeUsage()
+
+    /// The modes on the main page (the most used) and those behind "Weitere Modi".
+    var mainPageModes: (main: [WorkflowType], more: [WorkflowType]) {
+        menuModeUsage.split(menuModes)
+    }
+
+    #if DEBUG
+    /// Snapshots set the counts without touching the stored ones.
+    func previewModeUsage(_ usage: ModeUsage) {
+        menuModeUsage = usage
+    }
+    #endif
+
+    private func recordModeUse(_ type: WorkflowType) {
+        modeUsage.record(type, existing: menuModes)
+        guard !Self.isToolRun else { return }
+        modeUsage.save()
     }
 
     /// False for an own mode that was deleted.
@@ -325,6 +408,16 @@ final class AppState {
 
     /// E-Mail and Stichpunkte once, so the most common formats are there from the start (as on
     /// iOS). Modes deleted later stay deleted.
+    /// A language picked in the setup assistant: the templates seeded in the language the app
+    /// started with follow it, unless they were changed.
+    func relocalizeSeededModes(from old: UILanguage, to new: UILanguage) {
+        let modes = CustomModeTemplate.relocalized(appSettings.customModes, from: old, to: new)
+        guard modes != appSettings.customModes else { return }
+        var settings = appSettings
+        settings.customModes = modes
+        appSettings = settings
+    }
+
     private func seedCustomModesIfNeeded() {
         guard !appSettings.hasSeededCustomModes else { return }
         var settings = appSettings
@@ -338,6 +431,7 @@ final class AppState {
         var settings = appSettings
         settings.removeCustomModeOrphans()
         guard settings.customHotkeys != appSettings.customHotkeys
+            || settings.pressReturnAfterInsert != appSettings.pressReturnAfterInsert
             || settings.appModeRules != appSettings.appModeRules
             || settings.websiteModeRules != appSettings.websiteModeRules else { return }
         appSettings = settings
@@ -423,10 +517,10 @@ final class AppState {
     /// - Returns: Why it did not work, nil when it did.
     func moveModelStorage(to destination: URL?) async -> String? {
         guard canMoveModelStorage else {
-            return "Gerade l\u{00E4}uft ein Download, ein Diktat oder ein Meeting. Bitte danach noch einmal."
+            return L("Gerade l\u{00E4}uft ein Download, ein Diktat oder ein Meeting. Bitte danach noch einmal.")
         }
         if let destination, !ModelStorageLocation.isReachable(destination) {
-            return "Das Laufwerk ist nicht verbunden."
+            return L("Das Laufwerk ist nicht verbunden.")
         }
         let source = AppSupportPaths.localModelsDirectoryURL
         let target = destination ?? AppSupportPaths.defaultLocalModelsDirectoryURL
@@ -457,7 +551,7 @@ final class AppState {
 
     var localModelDownloadButtonTitle: String {
         selectedLocalModelIsInstalled
-            ? "\(LocalTranscriptionModel.displayName(for: selectedLocalModelName)) ist installiert"
+            ? L("\(LocalTranscriptionModel.displayName(for: selectedLocalModelName)) ist installiert")
             : "\(LocalTranscriptionModel.displayName(for: selectedLocalModelName)) installieren"
     }
 
@@ -473,7 +567,11 @@ final class AppState {
 
     // MARK: - Workflow Management
 
-    func startWorkflow(_ type: WorkflowType, source: WorkflowLaunchSource = .manual) {
+    func startWorkflow(
+        _ type: WorkflowType,
+        source: WorkflowLaunchSource = .manual,
+        shortcut: WorkflowType? = nil
+    ) {
         guard isWorkflowAvailable(type) else {
             if source == .manual {
                 openSettings(.models)
@@ -481,7 +579,17 @@ final class AppState {
             return
         }
 
+        recordModeUse(type)
         // A replaced dictation ends without a result; its late phases are ignored.
+        cancelPendingReturn()
+        // An app or website rule can change the writing mode of the ordinary hotkey.
+        // Submission belongs to an explicitly selected mode.
+        allowsReturnForActiveWorkflow = (shortcut == nil || shortcut == type) && appSettings.pressesReturn(for: type)
+        if allowsReturnForActiveWorkflow || (shortcut != nil && shortcut != type) {
+            let selected = (shortcut ?? type).isBuiltIn ? (shortcut ?? type).rawValue : "custom"
+            let writingMode = type.isBuiltIn ? type.rawValue : "custom"
+            returnLogger.notice("Return requested: \(self.allowsReturnForActiveWorkflow, privacy: .public), selected mode: \(selected, privacy: .public), writing mode: \(writingMode, privacy: .public)")
+        }
         activeWorkflow?.reset()
         menuBarStatusResetTask?.cancel()
         workflowCleanupTask?.cancel()
@@ -630,8 +738,11 @@ final class AppState {
         }
         let pid = target.processIdentifier
         let bundleID = target.bundleIdentifier
+        // The text is read again here: the previous dictation or typing may have landed
+        // while the user talked, which the read at the start missed.
+        let readsText = appSettings.fitToSurroundingText
         targetField = Task.detached(priority: .userInitiated) {
-            FocusedFieldReader.focusSpot(pid: pid, bundleID: bundleID, textFieldOnly: true)
+            FocusedFieldReader.target(pid: pid, bundleID: bundleID, readsText: readsText)
         }
     }
 
@@ -641,6 +752,7 @@ final class AppState {
     }
 
     func resetCurrentWorkflow() {
+        cancelPendingReturn()
         activeWorkflow?.reset()
         audioMuter.restoreIfNeeded()
         activeWorkflow = nil
@@ -650,6 +762,28 @@ final class AppState {
         workflowCleanupTask?.cancel()
         menuBarStatus = .idle
         page = .main
+    }
+
+    func cancelPendingReturn() {
+        allowsReturnForActiveWorkflow = false
+        returnAfterPaste.cancel()
+        updateDictationKeyMonitor()
+    }
+
+    var handlesEscapeInPopover: Bool {
+        switch activeWorkflow?.phase {
+        case .running: true
+        case .done: allowsReturnForActiveWorkflow
+        default: false
+        }
+    }
+
+    private func updateDictationKeyMonitor() {
+        switch menuBarStatus {
+        case .recording, .processing: hotkeyService.setDictationActive(true)
+        case .success: hotkeyService.setDictationActive(allowsReturnForActiveWorkflow || returnAfterPaste.isPending)
+        default: hotkeyService.setDictationActive(returnAfterPaste.isPending)
+        }
     }
 
     func installSelectedLocalModel() {
@@ -662,7 +796,7 @@ final class AppState {
 
         let modelName = selectedLocalModelName
         localModelDownloadProgress = 0
-        localModelDownloadStatusText = "Download startet..."
+        localModelDownloadStatusText = L("Download startet...")
         localModelDownloadErrorText = nil
 
         Task {
@@ -674,13 +808,13 @@ final class AppState {
                         guard let self else { return }
                         let clampedProgress = min(max(progress, 0), 1)
                         self.localModelDownloadProgress = clampedProgress
-                        self.localModelDownloadStatusText = "Download \(Int(clampedProgress * 100)) %"
+                        self.localModelDownloadStatusText = L("Download \(Int(clampedProgress * 100)) %")
                     }
                 }
 
                 appSettings.selectedLocalTranscriptionModelName = LocalTranscriptionService.normalizedModelName(modelName)
                 localModelDownloadProgress = nil
-                localModelDownloadStatusText = "\(LocalTranscriptionModel.displayName(for: modelName)) ist installiert."
+                localModelDownloadStatusText = L("\(LocalTranscriptionModel.displayName(for: modelName)) ist installiert.")
                 localModelDownloadErrorText = nil
 
                 try? await LocalTranscriptionService.shared.prepare(modelName: modelName)
@@ -688,6 +822,63 @@ final class AppState {
                 localModelDownloadProgress = nil
                 localModelDownloadStatusText = nil
                 localModelDownloadErrorText = error.localizedDescription
+            }
+        }
+    }
+
+    // MARK: - Removing a speech model
+
+    /// A dictation is recording or being processed, or an audio file is being transcribed.
+    var isTranscribingWithLocalModel: Bool {
+        if case .running = activeWorkflow?.phase { return true }
+        return audioFile.isWorking
+    }
+
+    /// Why `modelName` cannot be removed right now (Settings > Modelle), nil when it can.
+    func removalBlock(for modelName: String) -> SpeechModelRemoval.Block? {
+        SpeechModelRemoval.block(
+            removing: LocalTranscriptionService.normalizedModelName(modelName),
+            parakeetModelName: ParakeetTranscriber.modelName,
+            in: SpeechModelRemoval.Situation(
+                parakeetInstalled: ParakeetTranscriber.isInstalled,
+                isDownloading: isDownloadingLocalModel,
+                isTranscribing: isTranscribingWithLocalModel,
+                isRemoving: removingLocalModelName != nil
+            )
+        )
+    }
+
+    /// True when removing `modelName` takes the model dictation uses now.
+    func isSelectedLocalModel(_ modelName: String) -> Bool {
+        LocalTranscriptionService.normalizedModelName(modelName) == selectedLocalModelName
+    }
+
+    /// Removes a downloaded Whisper or Cohere model, as on the iPhone. When it is the model in
+    /// use, dictation moves to Parakeet first, so a dictation started meanwhile never reaches
+    /// a model that is going. Parakeet itself stays.
+    func removeLocalModel(_ modelName: String) {
+        let name = LocalTranscriptionService.normalizedModelName(modelName)
+        guard removalBlock(for: name) == nil else { return }
+        let switches = isSelectedLocalModel(name)
+        if switches {
+            appSettings.selectedLocalTranscriptionModelName = SpeechModelRemoval.selection(
+                afterRemoving: name,
+                selected: selectedLocalModelName,
+                parakeetModelName: ParakeetTranscriber.modelName
+            )
+        }
+        removingLocalModelName = name
+        localModelRemovalErrorText = nil
+        localModelDownloadStatusText = nil
+        Task {
+            do {
+                try await LocalTranscriptionService.shared.removeModel(named: name)
+            } catch {
+                localModelRemovalErrorText = error.localizedDescription
+            }
+            removingLocalModelName = nil
+            if switches {
+                prewarmLocalTranscriptionIfNeeded()
             }
         }
     }
@@ -704,27 +895,88 @@ final class AppState {
     /// has read the text. Otherwise, or when pasting is impossible, the text stays on the clipboard.
     /// - Parameter onGaveUp: Called when the target app never came to the front and the text
     ///   only went to the clipboard.
-    private func pasteAtCursor(_ text: String, target: PasteTarget? = nil, onGaveUp: (() -> Void)? = nil) {
+    /// - Parameter workflow: The dictation the text comes from; the current one if nil.
+    /// - Parameter onNotRead: Called after the notice when nothing read the pasted text in time
+    ///   (`ClipboardPasteService`); the text stayed on the clipboard, not in the field.
+    private func pasteAtCursor(
+        _ text: String,
+        target: PasteTarget? = nil,
+        from workflow: (any Workflow)? = nil,
+        returnMode: WorkflowType? = nil,
+        onGaveUp: (() -> Void)? = nil,
+        onNotRead: (() -> Void)? = nil
+    ) {
         if isPopoverShown {
             NotificationCenter.default.post(name: .dismissPopover, object: nil)
         }
 
+        // Read first, so the trust flag below stays the one this paste decided on.
+        if hasProtectionOverride { updateAccessibilityGrant() }
         let trusted = AccessibilityPermissionService.isTrusted(promptIfNeeded: true)
         accessibilityPermissionGranted = trusted
         guard trusted else {
+            if returnMode != nil { returnLogger.notice("Return skipped: Accessibility permission unavailable") }
             copyToClipboard(text)
-            let message = "Einf\u{00FC}gen braucht die Bedienungshilfen. Der Text liegt in der Zwischenablage."
+            let message = AccessibilityGrantTexts.missingPasteMessage(hasProtectionOverride: hasProtectionOverride)
             menuBarStatus = .error(activeWorkflow?.type, message)
             scheduleMenuBarStatusReset(after: RecordingIndicatorNotice.errorSeconds(for: message))
             return
         }
 
+        // 27.3 with a grant for chosen apps only: Cmd+V is still sent (in case the reading is
+        // wrong), but a read no longer counts as a paste that landed. The text stays on the
+        // clipboard, also after "Einfügen klappt bei mir"; without that the notice names the cause.
+        let clipboard = accessibilityStatus.pasteClipboard
+        if accessibilityGrant == .partial {
+            permissionLogger.notice(
+                "Pasting while the grant reads partial (dismissed=\(self.partialGrantDismissed, privacy: .public), keepsOnClipboard=\(clipboard.keepsTranscript, privacy: .public), warns=\(clipboard.reportsNotInsertedAtOnce, privacy: .public))"
+            )
+        }
+
+        let pasting = workflow ?? activeWorkflow
+        let type = pasting?.type
+        let returnModeIfCurrent = returnMode.map { mode in
+            { [weak self, weak pasting] () -> WorkflowType? in
+                guard let self, let pasting, self.activeWorkflow === pasting,
+                      self.allowsReturnForActiveWorkflow else {
+                    returnLogger.notice("Return skipped: dictation cancelled or replaced")
+                    return nil
+                }
+                return mode
+            }
+        }
         attemptPasteTrusted(
             text: text,
             target: target,
+            returnModeIfCurrent: returnModeIfCurrent,
             attemptsRemaining: Self.pasteRetryInitialAttempts,
-            onGaveUp: onGaveUp
+            clipboard: clipboard,
+            onGaveUp: onGaveUp,
+            onNotRead: { [weak self, weak pasting] in
+                self?.showNotInserted(type, from: pasting)
+                onNotRead?()
+            }
         )
+    }
+
+    static var notInsertedMessage: String { AccessibilityGrantTexts.notInsertedMessage }
+
+    /// Nothing read a paste in time, so the text is on the clipboard instead of in the field.
+    /// Shown like an error, long enough to read. A newer dictation keeps its own status, and
+    /// an error already on screen stays.
+    private func showNotInserted(_ type: WorkflowType?, from workflow: (any Workflow)?) {
+        if let activeWorkflow {
+            guard activeWorkflow === workflow else { return }
+            if case .running = activeWorkflow.phase { return }
+        }
+        if case .error = menuBarStatus { return }
+        if hasProtectionOverride {
+            updateAccessibilityGrant()
+            permissionLogger.notice("Paste not read; grant reads \(String(describing: self.accessibilityGrant), privacy: .public)")
+        }
+        let message = AccessibilityGrantTexts.notInsertedMessage(accessibilityStatus)
+        menuBarStatus = .error(type, message)
+        scheduleMenuBarStatusReset(after: RecordingIndicatorNotice.errorSeconds(for: message))
     }
 
     // MARK: - History
@@ -744,6 +996,10 @@ final class AppState {
 
     func prepareForPopoverPresentation() {
         lastPopoverPasteTarget = captureCurrentFrontmostApp()
+        menuModeUsage = modeUsage
+        // From 27.3 on the grant can change between full and chosen apps while Blitztext
+        // runs; the menu shows the current state. Below 27.3 unchanged.
+        if hasProtectionOverride { updateAccessibilityGrant() }
         microphoneDenied = MicrophonePermission.isDenied
         microphoneIssue = MicrophoneCheck.issue
         noteSetupProgress()
@@ -810,6 +1066,8 @@ final class AppState {
     func markOnboardingSeen() {
         guard !appSettings.hasSeenOnboarding else { return }
         appSettings.hasSeenOnboarding = true
+        // The language the assistant showed stays, even if the Mac's language changes later.
+        if !Self.isToolRun { Self.uiLanguagePreference.confirm() }
         // New installs get the onboarding, not the release note on top.
         markWhatsNewSeen()
     }
@@ -919,13 +1177,47 @@ final class AppState {
         #if DEBUG
         if MacSnapshots.folder != nil { return }
         #endif
-        accessibilityPermissionGranted = AccessibilityPermissionService.currentStatus()
+        updateAccessibilityGrant()
         microphoneDenied = MicrophonePermission.isDenied
+    }
+
+    /// Reads the grant without prompting and logs the signals when they change (at launch and
+    /// after any change in System Settings). The log carries no dictated text.
+    private func updateAccessibilityGrant() {
+        let signals = AccessibilityPermissionService.currentSignals()
+        accessibilityPermissionGranted = signals.processTrusted
+        let grant = AccessibilityGrantCheck.classify(signals, hasProtectionOverride: hasProtectionOverride)
+        accessibilityGrant = grant
+        partialGrantDismissed = AccessibilityGrantCheck.keepsDismissal(partialGrantDismissed, for: grant)
+        let line = AccessibilityGrantCheck.logLine(
+            grant: grant,
+            signals: signals,
+            dismissed: partialGrantDismissed,
+            system: ProcessInfo.processInfo.operatingSystemVersionString
+        )
+        guard line != loggedGrantLine else { return }
+        loggedGrantLine = line
+        permissionLogger.notice("\(line, privacy: .public)")
+    }
+
+    /// "Einfügen klappt bei mir": the partial reading is wrong for this Mac. Clears the
+    /// warning, completes the setup step, and lets a read count as a landed paste again.
+    func dismissPartialGrant() {
+        guard accessibilityGrant == .partial else { return }
+        partialGrantDismissed = true
+        permissionLogger.notice("Partial grant warning dismissed by the user")
+        noteSetupProgress()
     }
 
     func requestAccessibilityPermission() {
         hasRequestedAccessibility = true
-        accessibilityPermissionGranted = AccessibilityPermissionService.requestPermissionPrompt()
+        if hasProtectionOverride {
+            // No Accessibility dialog from 27.3 on; this lists Blitztext in the new setting.
+            AccessibilityPermissionService.requestProtectionOverride()
+            updateAccessibilityGrant()
+        } else {
+            accessibilityPermissionGranted = AccessibilityPermissionService.requestPermissionPrompt()
+        }
         AccessibilityPermissionService.openSystemSettings()
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
@@ -938,22 +1230,46 @@ final class AppState {
 
     /// Clears a stale grant, then asks again so Blitztext shows up fresh in System Settings.
     func resetAccessibilityPermission() async -> Bool {
+        // From 27.3 on the views show the steps by hand instead; never reset there.
+        guard !hasProtectionOverride else { return false }
         guard await AccessibilityPermissionService.resetPermission() else { return false }
         requestAccessibilityPermission()
         return true
     }
 
-    /// Up to 1.13 a new Mac started with Whisper Small selected. Parakeet Ultra is the better
-    /// choice; switch while nothing has been downloaded yet.
-    private func preferParakeetIfNothingInstalled() {
-        // Once only, so a later deliberate choice of Whisper Small is kept.
-        guard !appSettings.hasCheckedParakeetDefault else { return }
-        appSettings.hasCheckedParakeetDefault = true
-        guard LocalTranscriptionService.installedModels().isEmpty,
-              appSettings.selectedLocalTranscriptionModelName == LocalTranscriptionService.recommendedFastModelName else {
-            return
+    /// Whisper Small left in 1.20. Once per Mac: a Whisper Small selection moves to Parakeet
+    /// Ultra and the Whisper Small folder goes. Without Parakeet on disk, the download starts on
+    /// a network without a data limit; otherwise the notice and the setup assistant offer it.
+    private func retireWhisperSmall() {
+        guard !appSettings.hasRetiredWhisperSmall else { return }
+        var state = WhisperSmallRetirement.State(
+            selectedModelName: appSettings.selectedLocalTranscriptionModelName,
+            isDone: false,
+            showsNotice: false
+        )
+        WhisperSmallRetirement.apply(
+            to: &state,
+            replacement: ParakeetTranscriber.modelName,
+            modelsDirectory: AppSupportPaths.whisperKitModelsDirectoryURL
+        )
+        let switched = state.selectedModelName != appSettings.selectedLocalTranscriptionModelName
+        var settings = appSettings
+        settings.selectedLocalTranscriptionModelName = state.selectedModelName
+        settings.hasRetiredWhisperSmall = true
+        settings.showsWhisperSmallNotice = state.showsNotice
+        appSettings = settings
+
+        guard switched, !ParakeetTranscriber.isInstalled else { return }
+        Task { [weak self] in
+            guard await UnmeteredNetwork.isAvailable(), let self,
+                  self.selectedLocalModelName == ParakeetTranscriber.modelName,
+                  !self.selectedLocalModelIsInstalled else { return }
+            self.installSelectedLocalModel()
         }
-        appSettings.selectedLocalTranscriptionModelName = ParakeetTranscriber.modelName
+    }
+
+    func dismissWhisperSmallNotice() {
+        appSettings.showsWhisperSmallNotice = false
     }
 
     /// Intel Macs only get Parakeet (Whisper crashes there, issue #30), so a Whisper choice
@@ -964,16 +1280,12 @@ final class AppState {
         appSettings.selectedLocalTranscriptionModelName = ParakeetTranscriber.modelName
     }
 
-    private func autoSelectFastLocalModelIfNeeded() {
-        guard !appSettings.hasAutoSelectedFastLocalModel,
-              LocalTranscriptionService.shouldAutoSelectRecommendedFastModel(
-                currentModelName: appSettings.selectedLocalTranscriptionModelName
-              ) else {
-            return
+    /// Cohere Transcribe 2 (2B) was only in 1.20 previews: a Mac that chose it goes back to
+    /// Parakeet Ultra. Its download goes in `AppDelegate`, only on a normal start.
+    private func replaceWithdrawnSpeechModels() {
+        if CohereTranscriber.withdrawnModelNames.contains(appSettings.selectedLocalTranscriptionModelName) {
+            appSettings.selectedLocalTranscriptionModelName = ParakeetTranscriber.modelName
         }
-
-        appSettings.selectedLocalTranscriptionModelName = LocalTranscriptionService.recommendedFastModelName
-        appSettings.hasAutoSelectedFastLocalModel = true
     }
 
     /// Macs with Parakeet v3 from an earlier version get Ultra in the background, on a network
@@ -985,6 +1297,19 @@ final class AppState {
         Task.detached(priority: .utility) {
             guard await UnmeteredNetwork.isAvailable() else { return }
             try? await ParakeetTranscriber.shared.upgrade()
+        }
+    }
+
+    /// Macs with Cohere Nano from 1.20 get the re-exported files (FluidAudio #1242), in the
+    /// background on a network without a data limit; only about 1.5 MB is new, the weights
+    /// are copied. Until then dictation keeps the earlier files. Tried again at the next launch.
+    private func upgradeCohereNanoIfNeeded() {
+        guard CohereTranscriber.isSupported else { return }
+        let loadNow = selectedLocalModelName == CohereSpeechModel.nano.rawValue
+        Task.detached(priority: .utility) {
+            CohereTranscriber.nanoInstall.removePreviousIfReplaced()
+            guard CohereTranscriber.needsUpgrade(.nano), await UnmeteredNetwork.isAvailable() else { return }
+            try? await CohereTranscriber.shared.upgrade(.nano, loadNow: loadNow)
         }
     }
 
@@ -1008,12 +1333,10 @@ final class AppState {
         if let type = activeWorkflow?.type {
             history.add(text, workflow: type)
         }
-        var output = text
-        var transcript = activeWorkflow?.transcript
-        if appSettings.fitToSurroundingText, let field = activeField {
-            output = InsertionFitter.fit(text, before: field.textBefore, after: field.textAfter)
-            transcript = transcript.map { InsertionFitter.fit($0, before: field.textBefore, after: field.textAfter) }
-        }
+        let dictation = text
+        let spokenTranscript = activeWorkflow?.transcript
+        let fitsText = appSettings.fitToSurroundingText
+        let startRead = activeField
         let target = activePasteTarget
         let field = targetField
         let finishing = activeWorkflow
@@ -1024,25 +1347,39 @@ final class AppState {
         Task { [weak self] in
             // An AI mode takes a few seconds; meanwhile the user may have clicked into
             // another field. Then the text goes to the clipboard, not into the wrong place.
-            if let start = await field?.value, let pid = target?.processIdentifier {
+            let atStop = await field?.value
+            // Fitted to the field as it was when the recording ended, else as at the start.
+            let read = fitsText ? (atStop?.field ?? startRead) : nil
+            let output = read.map { InsertionFitter.fit(dictation, before: $0.textBefore, after: $0.textAfter) } ?? dictation
+            let transcript = read.map { field in
+                spokenTranscript.map { InsertionFitter.fit($0, before: field.textBefore, after: field.textAfter) }
+            } ?? spokenTranscript
+            if let start = atStop?.spot, let pid = target?.processIdentifier {
                 let bundleID = target?.bundleIdentifier
                 let now = await Task.detached(priority: .userInitiated) {
                     FocusedFieldReader.focusSpot(pid: pid, bundleID: bundleID, textFieldOnly: false)
                 }.value
                 if let now, !now.isSameField(as: start) {
-                    guard let self else { return }
+                    guard let self, self.activeWorkflow === finishing else { return }
+                    if self.allowsReturnForActiveWorkflow {
+                        returnLogger.notice("Return skipped: focused field changed during processing")
+                    }
                     self.copyToClipboard(output)
                     self.lastInsertion = nil
-                    // A dictation started meanwhile keeps its own status and is not reset.
-                    if self.activeWorkflow === finishing {
-                        self.menuBarStatus = .copied(type)
-                        self.scheduleWorkflowCleanup(for: finishing, after: 2.8)
-                    }
+                    self.menuBarStatus = .copied(type)
+                    self.scheduleWorkflowCleanup(for: finishing, after: 2.8)
                     return
                 }
             }
-            guard let self else { return }
-            self.pasteAtCursor(output, target: target) { [weak self] in
+            guard let self, self.activeWorkflow === finishing else { return }
+            // Only the read at stop can establish that we are appending at the field end, and
+            // only a multi-line field: a form, search or address field wants no trailing space.
+            let fieldAtStop = fitsText && atStop?.spot.isMultiLine == true ? atStop?.field : nil
+            let insertion = InsertionFitter.appendingSpaceAtFieldEnd(output, field: fieldAtStop)
+            let replacement = transcript.map { InsertionFitter.appendingSpaceAtFieldEnd($0, field: fieldAtStop) }
+            let insertionID = UUID()
+            let returnMode = self.allowsReturnForActiveWorkflow ? type : nil
+            self.pasteAtCursor(insertion, target: target, from: finishing, returnMode: returnMode, onGaveUp: { [weak self] in
                 // The app did not come to the front: not "Eingefügt", the text waits on the
                 // clipboard, and there is nothing to replace with the word-for-word text.
                 guard let self else { return }
@@ -1055,10 +1392,22 @@ final class AppState {
                     self.menuBarStatus = .copied(type)
                     self.scheduleMenuBarStatusReset(after: 2.8)
                 }
-            }
+            }, onNotRead: { [weak self] in
+                // The text never reached the field, so there is nothing to replace there.
+                // A later dictation's offer stays.
+                guard let self, self.lastInsertion?.id == insertionID else { return }
+                self.lastInsertion = nil
+            })
             // Without Accessibility nothing was inserted either (`pasteAtCursor`).
-            if let transcript, let type, transcript != output, target != nil, self.accessibilityPermissionGranted {
-                self.lastInsertion = LastInsertion(inserted: output, transcript: transcript, mode: type, target: target, at: Date())
+            if let replacement, let type, replacement != insertion, target != nil, self.accessibilityPermissionGranted {
+                self.lastInsertion = LastInsertion(
+                    id: insertionID,
+                    inserted: insertion,
+                    transcript: replacement,
+                    mode: type,
+                    target: target,
+                    at: Date()
+                )
                 self.lastInsertionNotice = nil
             } else {
                 self.lastInsertion = nil
@@ -1076,7 +1425,7 @@ final class AppState {
         lastInsertion = nil
         guard let pid = last.target?.processIdentifier else {
             copyToClipboard(last.transcript)
-            lastInsertionNotice = "Ersetzen ging hier nicht. Der wortgenaue Text liegt in der Zwischenablage."
+            lastInsertionNotice = L("Ersetzen ging hier nicht. Der wortgenaue Text liegt in der Zwischenablage.")
             return
         }
         Task { [weak self] in
@@ -1089,7 +1438,7 @@ final class AppState {
                 self.lastInsertionNotice = nil
             } else {
                 self.copyToClipboard(last.transcript)
-                self.lastInsertionNotice = "Ersetzen ging in dieser App nicht. Der wortgenaue Text liegt in der Zwischenablage."
+                self.lastInsertionNotice = L("Ersetzen ging in dieser App nicht. Der wortgenaue Text liegt in der Zwischenablage.")
             }
         }
     }
@@ -1114,6 +1463,20 @@ final class AppState {
             guard let self, let workflow, workflow === self.activeWorkflow else { return }
             self.keepTranscript(text)
         }
+    }
+
+    /// Before "Blitztext von diesem Mac entfernen" deletes the local data: a running meeting
+    /// goes with its audio, an evaluation stops, history and meetings take no more writes for
+    /// the rest of the session. The file key is retired by the cleanup itself
+    /// (`KeychainService.deleteFileKey`), so a dictation keeps no recording copy afterwards.
+    func closeLocalDataForCleanup() {
+        meeting.stopForCleanup()
+        history.closeForCleanup()
+        unfinishedRecordings = []
+        // A file still being converted for a meeting or the audio file page writes an
+        // unencrypted copy to the temporary folder. The sweep at launch would take it, but
+        // Blitztext quits after the cleanup and may not start again.
+        AudioRecorder.removeLeftoverRecordings()
     }
 
     func refreshUnfinishedRecordings() {
@@ -1210,6 +1573,7 @@ final class AppState {
 
             activeWorkflow.reset()
             self.activeWorkflow = nil
+            self.allowsReturnForActiveWorkflow = false
             self.activePasteTarget = nil
             self.activeLaunchSource = .manual
             if !self.isPopoverShown {
@@ -1270,25 +1634,32 @@ final class AppState {
     private func attemptPasteTrusted(
         text: String,
         target: PasteTarget?,
+        returnModeIfCurrent: (() -> WorkflowType?)?,
         attemptsRemaining: Int,
-        onGaveUp: (() -> Void)? = nil
+        clipboard: PasteClipboardHandling = .asSettings,
+        onGaveUp: (() -> Void)? = nil,
+        onNotRead: (() -> Void)? = nil
     ) {
         let ownPid = NSRunningApplication.current.processIdentifier
         let frontmostPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
 
         if let target {
             if frontmostPid == target.processIdentifier {
-                performPaste(text)
+                performPaste(
+                    text, returnTo: target, mode: returnModeIfCurrent?(), clipboard: clipboard, onNotRead: onNotRead
+                )
                 return
             }
 
             target.application.activate(options: [])
         } else if frontmostPid != ownPid {
-            performPaste(text)
+            if returnModeIfCurrent != nil { returnLogger.notice("Return skipped: no original paste target") }
+            performPaste(text, clipboard: clipboard, onNotRead: onNotRead)
             return
         }
 
         guard attemptsRemaining > 0 else {
+            if returnModeIfCurrent != nil { returnLogger.notice("Return skipped: target could not be activated") }
             // Target never came to the front: keep the text available for a manual paste.
             copyToClipboard(text)
             onGaveUp?()
@@ -1305,35 +1676,119 @@ final class AppState {
             delay = 0.04
         }
 
+        if frontmostPid != ownPid, returnModeIfCurrent != nil {
+            returnLogger.notice("Return skipped: another app became frontmost during processing")
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             self?.attemptPasteTrusted(
                 text: text,
                 target: target,
+                // Blitztext's own recording popover may have taken focus. A different
+                // external app taking focus means this paste can no longer submit.
+                returnModeIfCurrent: frontmostPid == ownPid ? returnModeIfCurrent : nil,
                 attemptsRemaining: attemptsRemaining - 1,
-                onGaveUp: onGaveUp
+                clipboard: clipboard,
+                onGaveUp: onGaveUp,
+                onNotRead: onNotRead
             )
         }
     }
 
-    private func performPaste(_ text: String) {
-        if appSettings.restoreClipboardAfterPaste {
-            ClipboardPasteService.shared.paste(text) {
-                Self.postPasteShortcut()
+    /// `onNotRead` needs the read signal of `ClipboardPasteService`; without restoring the
+    /// clipboard there is none, and the text stays on the clipboard anyway.
+    /// - Parameter clipboard: From 27.3 on, with a grant for chosen apps, no read counts and
+    ///   the text stays on the clipboard whatever reads it or "Zwischenablage wiederherstellen"
+    ///   says (`PasteClipboardHandling`). Not dismissed: no Return follows, and `onNotRead`
+    ///   runs right after the shortcut. Dismissed: no notice, and Return only after the field
+    ///   check, since the delivery is plain text, never a read.
+    private func performPaste(
+        _ text: String,
+        returnTo target: PasteTarget? = nil,
+        mode: WorkflowType? = nil,
+        clipboard: PasteClipboardHandling = .asSettings,
+        onNotRead: (() -> Void)?
+    ) {
+        returnAfterPaste.cancel()
+        if clipboard.reportsNotInsertedAtOnce {
+            if mode != nil { returnLogger.notice("Return skipped: the grant reads partial") }
+            ClipboardPasteService.shared.pasteKeepingTranscript(text) { _ = Self.postPasteShortcut() }
+            // Later, as after a paste nothing read: the caller sets up "Wortgenau statt
+            // KI-Text" after this returns, and the notice takes it away again.
+            if let onNotRead {
+                Task { @MainActor in onNotRead() }
             }
-        } else {
-            copyToClipboard(text)
-            Self.postPasteShortcut()
+            return
         }
+        let restoresClipboard = clipboard.restoresPrevious(setting: appSettings.restoreClipboardAfterPaste)
+        var delivery: ClipboardPasteService.Delivery?
+        func sendPaste() -> Bool {
+            if clipboard.keepsTranscript {
+                // Nothing is restored and nothing waits for a read, so there is no "Nicht
+                // eingefügt" either: as with "Zwischenablage wiederherstellen" off, only the
+                // field check can confirm the paste for Return and "Wortgenau statt KI-Text".
+                var posted = false
+                if ClipboardPasteService.shared.pasteKeepingTranscript(text, sendPasteShortcut: {
+                    posted = Self.postPasteShortcut()
+                }) {
+                    delivery = .writtenAsPlainText
+                }
+                return posted
+            }
+            if restoresClipboard || mode != nil {
+                var posted = false
+                var dispatchingPaste = false
+                let whenDelivered: (@MainActor (ClipboardPasteService.Delivery) -> Void)?
+                if mode != nil {
+                    whenDelivered = {
+                        if $0 == .writtenAsPlainText || dispatchingPaste { delivery = $0 }
+                    }
+                } else {
+                    whenDelivered = nil
+                }
+                ClipboardPasteService.shared.paste(
+                    text,
+                    sendPasteShortcut: {
+                        dispatchingPaste = true
+                        posted = Self.postPasteShortcut()
+                    },
+                    restorePrevious: restoresClipboard,
+                    whenDelivered: whenDelivered,
+                    whenNotRead: { onNotRead?() }
+                )
+                return posted
+            }
+            NSPasteboard.general.clearContents()
+            guard NSPasteboard.general.setString(text, forType: .string) else { return false }
+            delivery = .writtenAsPlainText
+            return Self.postPasteShortcut()
+        }
+
+        guard let target, let mode else {
+            _ = sendPaste()
+            return
+        }
+        guard appSettings.pressesReturn(for: mode) else {
+            returnLogger.notice("Return skipped: setting turned off before paste")
+            _ = sendPaste()
+            return
+        }
+        returnAfterPaste.paste(
+            text, to: target.processIdentifier, bundleID: target.bundleIdentifier,
+            isEnabled: { [weak self] in self?.appSettings.pressesReturn(for: mode) == true },
+            delivery: { delivery },
+            sendPaste: sendPaste
+        )
     }
 
-    private static func postPasteShortcut() {
+    private static func postPasteShortcut() -> Bool {
         let source = CGEventSource(stateID: .hidSystemState)
-        let keyDown = CGEvent(keyboardEventSource: source, virtualKey: 0x09, keyDown: true)
-        keyDown?.flags = .maskCommand
-        let keyUp = CGEvent(keyboardEventSource: source, virtualKey: 0x09, keyDown: false)
-        keyUp?.flags = .maskCommand
-        keyDown?.post(tap: .cghidEventTap)
-        keyUp?.post(tap: .cghidEventTap)
+        guard let keyDown = CGEvent(keyboardEventSource: source, virtualKey: 0x09, keyDown: true),
+              let keyUp = CGEvent(keyboardEventSource: source, virtualKey: 0x09, keyDown: false) else { return false }
+        keyDown.flags = .maskCommand
+        keyUp.flags = .maskCommand
+        keyDown.post(tap: .cghidEventTap)
+        keyUp.post(tap: .cghidEventTap)
+        return true
     }
 
     private func captureCurrentFrontmostApp() -> PasteTarget? {
@@ -1367,9 +1822,14 @@ extension Notification.Name {
     static let showPopover = Notification.Name("showPopover")
     static let openSettings = Notification.Name("openSettings")
     static let openSetupAssistant = Notification.Name("openSetupAssistant")
+    static let chooseMeetingAudioFile = Notification.Name("chooseMeetingAudioFile")
+    /// userInfo: "markdown", "fileName" and "meetingID" of the meeting result.
+    static let saveMeetingMarkdown = Notification.Name("saveMeetingMarkdown")
 }
 
 struct LastInsertion {
+    /// Tells this dictation's offer apart from a later one.
+    let id: UUID
     let inserted: String
     let transcript: String
     let mode: WorkflowType
