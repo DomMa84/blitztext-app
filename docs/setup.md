@@ -14,21 +14,23 @@ cd blitztext-app
 
 The app is installed to `/Applications/DoMa Talk.app` and appears in the menu bar.
 
-### Installer (DMG) without Xcode
+### Installer without Xcode
 
-The workflow `.github/workflows/dmg.yml` builds `DoMa-Talk-<version>.dmg` on GitHub's Macs, so a Mac with little free space does not need Xcode:
+The workflow **Installer** (`.github/workflows/dmg.yml`) builds the installer `DoMa-Talk-<version>.pkg` and the disk image `DoMa-Talk-<version>.dmg` on GitHub's Macs, so a Mac with little free space does not need Xcode:
 
 Nothing builds by itself: pull requests and merges start no GitHub Mac, only a new version does. The checks (build and unit tests, `.github/workflows/ci.yml`) run only from **Actions > CI > Run workflow**, for example on `main` before a release.
 
-- **Actions > DMG > Run workflow** (pick the branch): open the run and download **DoMa-Talk-DMG** under Artifacts (a ZIP that holds the DMG; you must be signed in to GitHub). Good for trying a branch.
-- **A published release** (the permanent download page): the DMG is attached to it as `DoMa-Talk-<tag>.dmg`, with the install steps below the notes. Make one under **Releases > Draft a new release**: a new tag on `main` named after the original's version and a running number, e.g. `v1.18.1-1`, `v1.18.1-2`; then **Publish release**. Artifacts expire after 90 days, releases stay.
+- **Actions > Installer > Run workflow** (pick the branch): open the run and download **DoMa-Talk-Installer** under Artifacts (a ZIP that holds the installer and the DMG; you must be signed in to GitHub). Good for trying a branch.
+- **A published release** (the permanent download page): both are attached to it as `DoMa-Talk-<tag>.pkg` and `DoMa-Talk-<tag>.dmg`, with the install steps below the notes. Make one under **Releases > Draft a new release**: a new tag on `main` named after the original's version and a running number, e.g. `v1.18.1-1`, `v1.18.1-2`; then **Publish release**. Artifacts expire after 90 days, releases stay.
 - **Only the two newest releases stay:** the new one and the one before it, as the way back. Publishing `v1.18.1-3` removes `v1.18.1-1` with its tag, once `v1.18.1-2` has run without trouble long enough for you to move on.
 
-To build the DMG on your own Mac instead: `./build.sh --dmg` writes it to `dist/` (`python3 -m pip install dmgbuild` gives it the window layout).
+To build them on your own Mac instead: `./build.sh --pkg --dmg` writes both to `dist/` (`python3 -m pip install dmgbuild` gives the DMG its window layout).
 
-Open the DMG and drag **DoMa Talk** onto **Programme**. Any other folder works too, for example on an external SSD; that drive must then be connected whenever DoMa Talk starts.
+**Installer (recommended, also for updates):** open the `.pkg` and click through. If DoMa Talk is still running, the installer offers to close it first ("Programme schließen und fortfahren"), then puts the app into `/Applications` and starts it again. Settings, the Keychain and the models stay where they are, also on an external SSD.
 
-These builds are signed ad hoc, not notarized by Apple. The first time you open one, macOS says it could not check the app. Click **Fertig**, open **System Settings > Privacy & Security**, click **Open Anyway** next to DoMa Talk and confirm. Every new build also needs **Accessibility** again: in DoMa Talk under Allgemein, click "Freigabe zurücksetzen".
+**DMG:** open it and drag **DoMa Talk** onto **Programme**. Quit a running DoMa Talk first (menu bar icon > Beenden), otherwise Finder cannot replace it. Any other folder works too, for example on an external SSD; that drive must then be connected whenever DoMa Talk starts.
+
+These builds are signed ad hoc, not notarized by Apple. The first time you open one, macOS says it could not check the installer or the app. Click **Fertig**, open **System Settings > Privacy & Security**, click **Open Anyway** next to it and confirm. An app installed with the installer then opens without asking again. Every new build also needs **Accessibility** again: in DoMa Talk under Allgemein, click "Freigabe zurücksetzen".
 
 ## 2. Permissions
 

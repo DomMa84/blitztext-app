@@ -7,6 +7,7 @@ set -euo pipefail
 RUN_AFTER=false
 INSTALL_APP=false
 MAKE_DMG=false
+MAKE_PKG=false
 BUILD_CONFIGURATION="Release"
 UNIVERSAL_ARCHS="arm64 x86_64"
 # Signing identity for the finished app. Default "-" is ad hoc: works on this Mac, but
@@ -34,9 +35,14 @@ for arg in "$@"; do
             # Also pack the app into dist/<Name>-<Version>.dmg (scripts/make-dmg.sh).
             MAKE_DMG=true
             ;;
+        --pkg)
+            # Also build the installer dist/<Name>-<Version>.pkg (scripts/make-pkg.sh): it
+            # closes a running DoMa Talk before replacing it and starts it again afterwards.
+            MAKE_PKG=true
+            ;;
         *)
             echo "Unbekannte Option: $arg"
-            echo "Verwendung: ./build.sh [--install] [--run] [--release] [--debug] [--dmg]"
+            echo "Verwendung: ./build.sh [--install] [--run] [--release] [--debug] [--dmg] [--pkg]"
             exit 1
             ;;
     esac
@@ -173,6 +179,10 @@ verify_universal_app "$DEST"
 
 if [ "$MAKE_DMG" = true ]; then
     "$SCRIPT_DIR/scripts/make-dmg.sh" "$DEST" "$SCRIPT_DIR/dist"
+fi
+
+if [ "$MAKE_PKG" = true ]; then
+    "$SCRIPT_DIR/scripts/make-pkg.sh" "$DEST" "$SCRIPT_DIR/dist"
 fi
 
 RUN_TARGET="$DEST"
