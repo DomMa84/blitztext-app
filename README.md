@@ -20,7 +20,7 @@ Was dieser Fork gegenüber dem Original ändert:
 - „Eingefügt“ statt „Fertig“ nach dem Diktat
 - Einrichtung beim ersten Start als eigenes Fenster
 - Speicherort der Modelle wählbar, z. B. eine externe SSD
-- DMG-Installer, gebaut auf GitHub; dauerhafte Downloads als Releases, die zwei neuesten bleiben
+- Installer (.pkg), der ein laufendes DoMa Talk vor dem Ersetzen schließt und danach neu startet; dazu weiter die DMG. Gebaut auf GitHub, dauerhafte Downloads als Releases, die zwei neuesten bleiben
 - Neue Versionen des Originals werden nur angezeigt, nie installiert; ein wöchentliches Issue listet, was im Original neu ist
 - „Feedback senden“ öffnet ein Issue in diesem Fork statt einer Mail an Blackboat
 
