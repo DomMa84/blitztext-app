@@ -1251,6 +1251,16 @@
         }
       }
     },
+    "Aufnahmeanzeige" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recording indicator"
+          }
+        }
+      }
+    },
     "Aufnahmeanzeige zeigen" : {
       "localizations" : {
         "en" : {
@@ -1327,6 +1337,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Hide"
+          }
+        }
+      }
+    },
+    "Ausgeschaltet" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Switched off"
           }
         }
       }
@@ -1891,6 +1911,16 @@
         }
       }
     },
+    "Das versteckte Kürzel fn + Shift + Ctrl für DoMa Talk Lokal steht jetzt unter Einstellungen, Diktat, Tastenkürzel. Dort kannst du es auch ausschalten." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The hidden shortcut fn + Shift + Ctrl for DoMa Talk Local now shows up under Settings, Dictation, Shortcuts. You can also switch it off there."
+          }
+        }
+      }
+    },
     "Datei wird vorbereitet ..." : {
       "localizations" : {
         "en" : {
@@ -2271,6 +2301,16 @@
         }
       }
     },
+    "Die Aufnahmeanzeige erscheint wieder zuverlässig, wenn der Mac aus dem Ruhezustand aufwacht, der Bildschirm wieder angeht oder du den Benutzer wechselst." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The recording indicator shows up reliably again when your Mac wakes from sleep, the display turns back on or you switch users."
+          }
+        }
+      }
+    },
     "Die Datei ist nicht verschlüsselt und enthält %@." : {
       "localizations" : {
         "en" : {
@@ -2637,6 +2677,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "DoMa Talk Local"
+          }
+        }
+      }
+    },
+    "DoMa Talk Lokal schreibt wortgenau wie DoMa Talk, nur ohne Modus je App, und steht nicht im Menü. Ist der Schalter aus, startet fn + Shift + Ctrl nichts mehr." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "DoMa Talk Local writes word for word like DoMa Talk, just without mode per app, and is not in the menu. With the switch off, fn + Shift + Ctrl starts nothing."
           }
         }
       }
@@ -7591,6 +7641,16 @@
         }
       }
     },
+    "fn + Shift + Ctrl startet DoMa Talk Lokal" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "fn + Shift + Ctrl starts DoMa Talk Local"
+          }
+        }
+      }
+    },
     "fn geht nicht" : {
       "localizations" : {
         "en" : {
@@ -7617,6 +7677,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "in use"
+          }
+        }
+      }
+    },
+    "kein Kürzel" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "no shortcut"
           }
         }
       }
