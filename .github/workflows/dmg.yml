@@ -54,8 +54,13 @@ jobs:
       - name: Install dmgbuild
         run: python3 -m pip install dmgbuild==2.0.0
 
-      - name: Build app, installer and DMG
-        run: ./build.sh --pkg --dmg
+      - name: Build app and DMG
+        run: ./build.sh --dmg
+
+      - name: Build installer
+        # The DMG goes out even when this fails: a release then still has a way to install.
+        continue-on-error: true
+        run: scripts/make-pkg.sh
 
       - name: Upload installer and DMG
         uses: actions/upload-artifact@v5
@@ -75,11 +80,17 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.event.release.tag_name }}
         run: |
-          pkg="dist/DoMa-Talk-${TAG}.pkg"
           dmg="dist/DoMa-Talk-${TAG}.dmg"
-          mv dist/*.pkg "$pkg"
           mv dist/*.dmg "$dmg"
-          gh release upload "$TAG" "$pkg" "$dmg" --clobber
+          files=("$dmg")
+          pkgs=(dist/*.pkg)
+          if [ -e "${pkgs[0]}" ]; then
+            mv "${pkgs[0]}" "dist/DoMa-Talk-${TAG}.pkg"
+            files+=("dist/DoMa-Talk-${TAG}.pkg")
+          else
+            echo "::warning::Kein Installer gebaut, das Release bekommt nur die DMG."
+          fi
+          gh release upload "$TAG" "${files[@]}" --clobber
           # The install steps once, below what the release says.
           gh release view "$TAG" --json body --jq .body > "$RUNNER_TEMP/notes.md"
           if ! grep -q "blitztext-install-notes" "$RUNNER_TEMP/notes.md"; then

@@ -93,7 +93,7 @@ pkgbuild \
 
 # The app must be in the payload at its final place.
 PAYLOAD_FILES="$(pkgutil --payload-files "$WORK_DIR/$COMPONENT")"
-grep -qx "\./Applications/$APP_NAME\.app/Contents/MacOS/$EXECUTABLE" <<<"$PAYLOAD_FILES" \
+grep -qxE "(\./)?Applications/$APP_NAME\.app/Contents/MacOS/$EXECUTABLE" <<<"$PAYLOAD_FILES" \
     || { echo "❌ App fehlt im Paket"; exit 1; }
 
 # Distribution: one hidden choice, both architectures (otherwise a Mac with Apple chip
